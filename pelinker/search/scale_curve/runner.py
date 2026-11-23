@@ -16,7 +16,7 @@ from __future__ import annotations
 import gc
 import json
 import pathlib
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Literal, cast
 
 import pandas as pd
@@ -44,7 +44,7 @@ from pelinker.core.scaling import (
     fit_scale_curve,
 )
 from pelinker.search.selection import evaluate_selection_sample, load_selection_frame
-from pelinker.kb.classes import ClassView
+from pelinker.kb.classes import ClassView, file_sha256
 
 SCALE_CURVE_JSON_BASENAME = "scale_curve.json"
 SCALE_CURVE_FIGURE_BASENAME = "scale_curve"
@@ -53,8 +53,25 @@ SCALE_CURVE_SCHEMA = "pelinker.search.scale_curve.v1"
 DEFAULT_RUNGS: tuple[int, ...] = (10_000, 25_000, 50_000, 100_000)
 
 
-def load_scale_curve(path: pathlib.Path | str) -> ScaleCurve:
-    """Read a ``scale_curve.json`` written by :func:`run_scale_curve`.
+@dataclass(frozen=True)
+class ScaleCurveFile:
+    """A ``scale_curve.json``: the curve plus the reference partition it was measured on."""
+
+    curve: ScaleCurve
+    class_view: str | None
+    """Class view the rungs' ARI scored against. ``None`` for a file written before the
+    view was recorded, which scored against raw labels."""
+    class_kb_sha256: str | None
+    """Content hash of the KB the view was computed from (``None`` under ``raw``)."""
+
+    @property
+    def effective_class_view(self) -> str:
+        """The view the sweep actually used: ``raw`` when none was recorded."""
+        return self.class_view or "raw"
+
+
+def load_scale_curve_file(path: pathlib.Path | str) -> ScaleCurveFile:
+    """Read a ``scale_curve.json`` written by :func:`run_scale_curve`, with its view.
 
     Raises:
         ValueError: on an unrecognized schema, so a stale or hand-edited file fails
@@ -65,7 +82,16 @@ def load_scale_curve(path: pathlib.Path | str) -> ScaleCurve:
     schema = payload.get("schema")
     if schema != SCALE_CURVE_SCHEMA:
         raise ValueError(f"{p}: expected schema {SCALE_CURVE_SCHEMA!r}, got {schema!r}")
-    return ScaleCurve.from_jsonable(payload["curve"])
+    return ScaleCurveFile(
+        curve=ScaleCurve.from_jsonable(payload["curve"]),
+        class_view=payload.get("class_view"),
+        class_kb_sha256=payload.get("class_kb_sha256"),
+    )
+
+
+def load_scale_curve(path: pathlib.Path | str) -> ScaleCurve:
+    """Read only the fitted curve of a ``scale_curve.json``."""
+    return load_scale_curve_file(path).curve
 
 
 def parse_rungs(rungs: tuple[int, ...] | str) -> tuple[int, ...]:
@@ -368,6 +394,14 @@ def run_scale_curve(
             None if umap_n_neighbors is None else int(umap_n_neighbors)
         ),
         "n_sample": int(n_sample),
+        # The chosen MCS depends on the reference partition ARI scored against; a fit
+        # under another view or KB must be able to tell.
+        "class_view": class_view,
+        "class_kb_sha256": (
+            None
+            if class_view == "raw" or class_kb_path is None
+            else file_sha256(class_kb_path)
+        ),
         "curve": curve.to_jsonable(),
     }
     json_path = report_path / SCALE_CURVE_JSON_BASENAME

@@ -158,6 +158,19 @@ def test_the_shipped_kb_renders_one_line_per_relation() -> None:
     assert len(lines) == len(kb)
 
 
+def test_every_shipped_canonical_relation_shows_a_definition() -> None:
+    """The annotator judges a mention against the definition; a bare label is not a sense."""
+    kb = pd.read_csv("data/derived/properties.synthesis.2.pairs.csv")
+    kb = kb.loc[kb["is_canonical"].astype(bool)]
+
+    shown = kb["description"].map(clean_description)
+    bare = kb.loc[
+        shown.eq("") | shown.str.match(r"(?i)converse of\b"), "label"
+    ].tolist()
+
+    assert bare == []
+
+
 def test_symmetric_relations_are_marked() -> None:
     kb = _kb(
         label=["interacts with", "regulates"],

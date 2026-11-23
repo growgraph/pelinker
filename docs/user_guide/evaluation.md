@@ -64,13 +64,17 @@ uv run python run/preprocessing/derive_inverse_pairs.py \
   --output-path data/derived/properties.synthesis.2.pairs.csv \
   --review-csv data/curated/inverse_pairs.review.csv \
   --ro-csv-path data/derived/properties.ro.csv \
-  --symmetric-csv data/curated/symmetric.csv
+  --symmetric-csv data/curated/symmetric.csv \
+  --anticausative-csv data/curated/anticausative.csv
 ```
 
 `is_symmetric` is joined from the RO extraction (`extract_properties_ro.py`), which counts
 a property as symmetric when RO declares `owl:SymmetricProperty` or defines it by the chain
 `inverse(P) ∘ P`, plus the curated `data/curated/symmetric.csv` for entries RO does not
-cover. The surface-form rules never pair a symmetric entry.
+cover. The surface-form rules never pair a symmetric entry. `is_anticausative`
+(`data/curated/anticausative.csv`, on both members of a pair) marks a relation whose verb
+is also intransitive with the changed thing as subject ("levels increased"); the weak
+labeller reads such a mention with that subject in the object role.
 
 Pairs come from four rules, recorded per row in `inverse_source`. Only `ro` (a declared
 `owl:inverseOf`) is a fact about the ontology; `has_of`, `passive_by` and `passive_prep`

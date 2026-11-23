@@ -22,7 +22,9 @@ documents alone.
 
 ``import`` merges the filled sheet back: ``verdict`` ∈ ``accept`` / ``reject`` / ``fix``
 (with the ``fix_*`` columns), everything else is an error so nothing is silently kept.
-Accepted/fixed hits become ``source="human"``. Accepting an ``origin=other`` row needs
+Accepted/fixed hits become ``source="human"``. A fix that changes ``direction`` drops the
+annotator's argument spans (they were placed under its direction); the summary counts
+them as ``argument_spans_dropped``. Accepting an ``origin=other`` row needs
 ``--other`` as well, since the hit itself (and its argument spans) lives in that file —
 without it, verified gold could never exceed the first annotator's recall.
 
@@ -54,6 +56,7 @@ logger = logging.getLogger(__name__)
 
 _CONTEXT_CHARS = 60
 _VERDICTS = {"accept", "reject", "fix"}
+_ARGUMENT_KEYS = ("subject_span", "object_span", "subject_text", "object_text")
 
 
 def load_gold(path: str | Path) -> list[dict]:
@@ -388,7 +391,7 @@ def import_cmd(
             for hit in doc.get("ground_truth") or []:
                 other_hits[(int(doc["doc_id"]), int(hit["a"]), int(hit["b"]))] = hit
 
-    n_kept = n_fixed = n_rejected = n_adopted = 0
+    n_kept = n_fixed = n_rejected = n_adopted = n_spans_dropped = 0
     # Verdict counts split by surface type: the correction rate is reported per slice.
     by_slice: dict[str, dict[str, int]] = {}
 
@@ -403,11 +406,16 @@ def import_cmd(
         slot[verdict] += 1
 
     def _apply(hit: dict, verdict: str, fix_id: str, fix_dir: str) -> dict:
+        nonlocal n_spans_dropped
         if verdict == "fix":
             if fix_id:
                 hit["entity_id"] = fix_id
-            if fix_dir:
+            if fix_dir and fix_dir != hit.get("direction"):
                 hit["direction"] = fix_dir
+                # The annotator placed its argument spans under the direction it chose,
+                # so a corrected direction leaves them in the wrong roles.
+                dropped = [hit.pop(k, None) for k in _ARGUMENT_KEYS]
+                n_spans_dropped += any(v is not None for v in dropped)
         hit["source"] = "human"
         hit["annotator"] = verified_by
         hit["verdict"] = verdict
@@ -455,6 +463,7 @@ def import_cmd(
         "fixed": n_fixed,
         "rejected": n_rejected,
         "adopted_from_second_annotator": n_adopted,
+        "argument_spans_dropped": n_spans_dropped,
         # The share of first-annotator candidates a curator changed or removed.
         "correction_rate": round((n_fixed + n_rejected) / reviewed, 4)
         if reviewed

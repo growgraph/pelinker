@@ -5,3 +5,4 @@ PEL.000003,binds to,physical binding is symmetric
 PEL.000041,bound by,physical binding is symmetric
 RO.0002170,connected to,connected to is symmetric (RO chain inverse(connects) o connects); connects is an equivalent
 RO.0002176,connects
+RO.0002610,correlated with,statistical dependence is symmetric; its children positively/negatively correlated with are symmetric in RO

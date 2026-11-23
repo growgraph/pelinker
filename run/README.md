@@ -97,6 +97,10 @@ what to re-run after an edit: [`data/README.md`](../data/README.md) (with a diag
   (`--ro-csv-path`), plus `data/curated/symmetric.csv` (`--symmetric-csv`) for entries RO
   does not cover. A symmetric relation has no converse, so the surface-form rules never
   pair it.
+- **Anticausative relations**: `is_anticausative` comes from
+  `data/curated/anticausative.csv` (`--anticausative-csv`) and is set on both members of
+  the pair. Stage (A) reads an intransitive mention of such a verb ("levels increased")
+  like an agentless passive (`surface_rule=anticausative`).
 - **Canonical member**: the KB carries both members of a pair, so a passive mention would
   otherwise have two equally valid encodings. One member is elected canonical
   (`is_canonical`, `canonical_entity_id`), and orientation moves into the gold's
@@ -112,7 +116,8 @@ uv run python run/preprocessing/derive_inverse_pairs.py \
   --output-path data/derived/properties.synthesis.2.pairs.csv \
   --review-csv data/curated/inverse_pairs.review.csv \
   --ro-csv-path data/derived/properties.ro.csv \
-  --symmetric-csv data/curated/symmetric.csv
+  --symmetric-csv data/curated/symmetric.csv \
+  --anticausative-csv data/curated/anticausative.csv
 ```
 
 ## Gold evaluation (`eval/`)
@@ -456,7 +461,7 @@ Measures how the chosen `min_cluster_size` moves with the mention-frame size, in
 
 - **Why**: `min_cluster_size` is an absolute row count — and so, by HDBSCAN's default, is `min_samples`. Selection runs at `--clustering-sample-rows`; the fit runs on everything. The plateau solver min–max normalizes *within* each curve, so the choice is driven by the shape of f(MCS) over a fixed absolute grid: change N and the plateau moves while the grid does not.
 - **How**: one full inner search per "rung" (a `clustering_sample_rows` value), reusing the production path (`draw_selection_sample` → `evaluate_selection_sample` → pooled MCS), then least squares on `log(MCS*) ~ a + b·log(N)`.
-- **Outputs** (under `--report-path`): `scale_curve.json` (consumed by `pelinker-fit scale_curve_path=…`), `scale_curve.{png,pdf}` (log-log; pinned rungs drawn hollow in red), and per-sample grid rows.
+- **Outputs** (under `--report-path`): `scale_curve.json` (consumed by `pelinker-fit scale_curve_path=…`; it records the class view and the class KB's content hash, and the fit warns when either differs from its own), `scale_curve.{png,pdf}` (log-log; pinned rungs drawn hollow in red), and per-sample grid rows.
 - **Reading the exponent `b`**: `~0` means the absolute value transfers fine and today's behaviour was right; `0 < b < 1` sublinear growth (the expected regime); `~1` a constant fraction of N.
 - **When not to trust it**: rungs flagged **pinned** (the chosen value sat on a `[--min-scale, --max-scale)` bound) or a low R² mean the grid, not the sample size, decided the answer. Widen the grid and re-run; the CLI prints this warning itself.
 

@@ -306,6 +306,46 @@ def test_import_writes_a_correction_summary_split_by_surface_type(
     }
 
 
+def test_a_direction_fix_drops_the_annotators_argument_spans(
+    tmp_path: Path, kb_csv: str
+) -> None:
+    """The spans were placed under the annotator's direction; after a flip they are wrong."""
+    args = {"subject_span": [0, 4], "object_span": [22, 26]}
+    flipped = {**_hit(5, 12, "PEL.1"), **args}
+    relabelled = {**_hit(22, 30, "PEL.2"), **args}
+    gold = _write(tmp_path / "a.json", [_doc(1, TEXT_A, [flipped, relabelled])])
+    sheet_df = _export(tmp_path, kb_csv, gold, None)
+    sheet_df["verdict"] = "fix"
+    sheet_df["fix_direction"] = ["inverse", ""]
+    sheet_df["fix_entity_id"] = ["", "PEL.1"]
+    sheet_path = tmp_path / "filled.tsv"
+    sheet_df.to_csv(sheet_path, sep="\t", index=False)
+    out = tmp_path / "verified.json"
+
+    result = CliRunner().invoke(
+        grs.main,
+        [
+            "import",
+            "--gold",
+            gold,
+            "--sheet",
+            str(sheet_path),
+            "--verified-by",
+            "curator",
+            "--output",
+            str(out),
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    by_a = {h["a"]: h for h in json.loads(out.read_text())[0]["ground_truth"]}
+    assert by_a[5]["direction"] == "inverse"
+    assert "subject_span" not in by_a[5] and "object_span" not in by_a[5]
+    assert by_a[22]["subject_span"] == [0, 4]  # relation fixed, roles unchanged
+    summary = json.loads(out.with_suffix(".verification.json").read_text())
+    assert summary["argument_spans_dropped"] == 1
+
+
 # ------------------------------------------------------- agreement in T̂ tier 0+1
 
 

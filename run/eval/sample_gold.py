@@ -72,7 +72,11 @@ import pandas as pd
 import spacy
 from pelinker.core.paths import ExpandedPath
 from pelinker.eval import sample_quality as sq
-from pelinker.text.mentions import DETECTOR_VERSION, MentionDetector
+from pelinker.text.mentions import (
+    DETECTOR_VERSION,
+    MentionDetector,
+    kb_flagged_labels,
+)
 from pelinker.text.tokenize import tokens_from_doc
 
 logger = logging.getLogger(__name__)
@@ -456,13 +460,13 @@ def main(
     else:
         kb = pd.read_csv(kb_csv_path)
         labels = kb["label"].dropna().astype(str).tolist()
-        symmetric = (
-            frozenset(kb.loc[kb["is_symmetric"].fillna(False).astype(bool), "label"])
-            if "is_symmetric" in kb.columns
-            else frozenset()
-        )
         nlp = spacy.load(nlp_model)
-        detector = MentionDetector(labels, nlp, symmetric)
+        detector = MentionDetector(
+            labels,
+            nlp,
+            kb_flagged_labels(kb, "is_symmetric"),
+            kb_flagged_labels(kb, "is_anticausative"),
+        )
         logger.info(
             "Detecting mentions in %d eligible abstracts (%d verb labels)",
             len(pool),

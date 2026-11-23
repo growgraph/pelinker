@@ -17,16 +17,19 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Callable, Iterable
-from typing import TypeVar
+from typing import TYPE_CHECKING, TypeVar
 
 from pelinker.core.onto import SimplifiedToken
 from pelinker.text.predicates import PredicateMatcher, PredicateSpec, predicate_spec
 from pelinker.text.tokenize import text_to_tokens
 
+if TYPE_CHECKING:
+    import pandas as pd
+
 LEXICAL_RULE = "lexical"
 # Bump when detection rules change: caches of detected mentions (the gold sampler's pool)
 # key on it, so a stale cache is recomputed rather than silently reused.
-DETECTOR_VERSION = "2"
+DETECTOR_VERSION = "3"
 MAX_LEXICAL_WINDOW = 4
 
 T = TypeVar("T")
@@ -47,10 +50,21 @@ class Mention:
         return self.rule != LEXICAL_RULE
 
 
+def kb_flagged_labels(kb: pd.DataFrame, column: str) -> frozenset[str]:
+    """Labels whose boolean ``column`` is set (``is_symmetric``, ``is_anticausative``).
+
+    The pairs KB carries these flags; a KB without the column flags nothing.
+    """
+    if column not in kb.columns:
+        return frozenset()
+    return frozenset(kb.loc[kb[column].fillna(False).astype(bool), "label"].astype(str))
+
+
 def split_predicate_labels(
     labels: Iterable[str],
     nlp,
     symmetric_labels: frozenset[str] = frozenset(),
+    anticausative_labels: frozenset[str] = frozenset(),
     *,
     tokenize: Callable[..., list[SimplifiedToken]] = text_to_tokens,
 ) -> tuple[list[PredicateSpec], list[str]]:
@@ -59,7 +73,11 @@ def split_predicate_labels(
     lexical: list[str] = []
     for label in labels:
         spec = predicate_spec(
-            label, nlp, symmetric=label in symmetric_labels, tokenize=tokenize
+            label,
+            nlp,
+            symmetric=label in symmetric_labels,
+            anticausative=label in anticausative_labels,
+            tokenize=tokenize,
         )
         if spec is None:
             lexical.append(label)
@@ -105,8 +123,11 @@ class MentionDetector:
         labels: Iterable[str],
         nlp,
         symmetric_labels: frozenset[str] = frozenset(),
+        anticausative_labels: frozenset[str] = frozenset(),
     ) -> None:
-        specs, lexical = split_predicate_labels(labels, nlp, symmetric_labels)
+        specs, lexical = split_predicate_labels(
+            labels, nlp, symmetric_labels, anticausative_labels
+        )
         self.matcher = PredicateMatcher(specs)
         self.lexical_index: dict[tuple[str, ...], str] = {}
         for label in lexical:

@@ -29,7 +29,7 @@ from pelinker.clustering.composition import (
     cluster_score_percentile_summary,
     with_noise_cluster_label,
 )
-from pelinker.kb.classes import check_class_view
+from pelinker.kb.classes import check_class_view, file_sha256
 from pelinker.kb.kb_out import KbOutNamingConfig, cluster_labels_from_catalog
 from pelinker.reports.io import (
     write_cluster_composition_json,
@@ -627,6 +627,37 @@ def _resolve_selection_hyperparameters(cfg: FitCliConfig) -> _ResolvedSelection:
     )
 
 
+def _warn_on_scale_curve_view(
+    curve_view: str,
+    curve_kb_sha256: str | None,
+    fit_view: str,
+    fit_class_kb_path: Path | None,
+) -> None:
+    """Warn when the curve's rungs scored ARI against another partition than the fit's."""
+    if curve_view != fit_view:
+        logger.warning(
+            "The scale curve was measured with class_view=%r but this fit uses "
+            "class_view=%r. Its min_cluster_size was chosen for a different reference "
+            "partition; re-run pelinker-scale-curve with --class-view %s.",
+            curve_view,
+            fit_view,
+            fit_view,
+        )
+        return
+    if fit_class_kb_path is None or curve_kb_sha256 is None:
+        return
+    fit_kb_sha256 = file_sha256(fit_class_kb_path)
+    if fit_kb_sha256 != curve_kb_sha256:
+        logger.warning(
+            "The scale curve's class view was computed from a KB with sha256 %s, but "
+            "this fit's class KB %s has sha256 %s. Re-run pelinker-scale-curve with "
+            "--class-kb-path set to the fit's KB.",
+            curve_kb_sha256[:12],
+            fit_class_kb_path,
+            fit_kb_sha256[:12],
+        )
+
+
 def _build_linker_fit_config(cfg: FitCliConfig) -> LinkerFitConfig:
     cap_seed = cfg.seed if cfg.mention_cap_seed is None else cfg.mention_cap_seed
     class_kb_path = (
@@ -637,11 +668,18 @@ def _build_linker_fit_config(cfg: FitCliConfig) -> LinkerFitConfig:
     scale_curve = None
     if cfg.scale_curve_path:
         # Imported lazily: only fits that opt into the curve pay for the import.
-        from pelinker.search.scale_curve import load_scale_curve
+        from pelinker.search.scale_curve import load_scale_curve_file
 
         curve_path = expand_config_path(cfg.scale_curve_path)
         assert curve_path is not None
-        scale_curve = load_scale_curve(curve_path)
+        curve_file = load_scale_curve_file(curve_path)
+        _warn_on_scale_curve_view(
+            curve_file.effective_class_view,
+            curve_file.class_kb_sha256,
+            cfg.class_view,
+            class_kb_path,
+        )
+        scale_curve = curve_file.curve
         logger.info(
             "Loaded scale curve from %s (%d rungs, slope=%.3f, R2=%.3f)",
             curve_path,

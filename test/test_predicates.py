@@ -246,3 +246,62 @@ def test_the_preposition_is_matched_when_present(nlp) -> None:
 
 def test_a_prenominal_modifier_without_an_object_is_not_a_mention(nlp, matcher) -> None:
     assert _matches(nlp, matcher, "We found enrichment of binding sites.") == []
+
+
+@pytest.fixture(scope="module")
+def change_matcher(nlp) -> PredicateMatcher:
+    """`increases` has a passive partner, `reduces` has none; `activates` alternates not."""
+    labels = {
+        "increases": True,
+        "increased by": False,
+        "reduces": True,
+        "activates": False,
+    }
+    specs = [
+        predicate_spec(lab, nlp, anticausative=flag) for lab, flag in labels.items()
+    ]
+    assert all(s is not None for s in specs)
+    return PredicateMatcher([s for s in specs if s is not None])
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        # The subject is what changes: read as an agentless passive.
+        (
+            "MEP area increased from baseline in biceps brachii.",
+            [("increased", "increased by", "forward", "anticausative")],
+        ),
+        (
+            "The prevalence of alcohol abuse has increased over the past 10 years.",
+            [("increased", "increased by", "forward", "anticausative")],
+        ),
+        (
+            "Survival rates are expected to increase significantly.",
+            [("increase", "increased by", "forward", "anticausative")],
+        ),
+        # No passive label: the active one, read the other way.
+        (
+            "The values of RI-ACA decreased and then reduced mildly.",
+            [("reduced", "reduces", "inverse", "anticausative")],
+        ),
+        # A transitive use, including an object shared by coordinated verbs.
+        (
+            "Sorbose increased plasma cholesterol.",
+            [("increased", "increases", "forward", "active")],
+        ),
+        (
+            "The treatment increased or reduced the level of IL-6.",
+            [
+                ("increased", "increases", "forward", "active"),
+                ("reduced", "reduces", "forward", "active"),
+            ],
+        ),
+        # A relation not declared anticausative keeps the active reading.
+        ("TNF activates.", [("activates", "activates", "forward", "active")]),
+    ],
+)
+def test_an_intransitive_change_verb_reads_as_its_theme(
+    nlp, change_matcher, text: str, expected
+) -> None:
+    assert _matches(nlp, change_matcher, text) == expected

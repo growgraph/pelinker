@@ -16,6 +16,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ids with two targets, unknown ids and cycles are refused. Training never reads it.
 - `data/curated/equivalences.csv`: the KB-implied identities, i.e. converses minted for
   verbs the KB later marks symmetric.
+- Span-forced linking (`pelinker/linker/span_linking.py::link_spans`): the linker's
+  decision on given spans, read from the W1–W3 window each span covers (`exact`, else the
+  best `overlap`), with every gate's verdict kept (`RowDecision`). A failed gate is an
+  abstention. `Linker.encode_windows` returns every window unfiltered;
+  `Linker.decide_rows` returns the screener, OOV, cluster, membership, KB-out id and
+  direction of every row without a threshold.
+- Named references (`load_reference`, `Reference`): `kb` applies tier 0 only (the KB as
+  the truth); `adj_syn` adds tier 1, adjudicated `synonym` folds and sense splits;
+  `adj_syn_sub` also folds `subsumption`. `Reference.class_of` reverses the direction of a
+  folded converse member and reads any symmetric relation as `symmetric`.
+- Partition metrics (`pelinker/eval/partition.py`): `bcubed` and `partition_scores`
+  (B-cubed, homogeneity, completeness, V-measure, AMI, ARI, coverage), with per-span
+  weights (`inclusion_weights` = `1 / p_incl`) and abstentions scored as singletons by
+  default. `gold_classes` gives each gold span its class under a reference, at
+  `relation` or `relation_direction` granularity.
 - `run/eval/gold_review_sheet.py` reads agreement in the folded space:
   - `export` adds `other_label` and `agrees_direction`; `agrees` compares folded ids;
   - `agrees_direction` is filled only where the relation agrees, and a symmetric relation
@@ -47,6 +62,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     (`compute_clustering_fit_metrics`) score against `entity_class` when it is present.
   - A view enters the search checkpoint fingerprint, with the KB by content hash. A `raw`
     run keeps the fingerprint it had before.
+  - `scale_curve.json` records `class_view` and `class_kb_sha256`
+    (`load_scale_curve_file`). `pelinker-fit scale_curve_path=` warns when the curve was
+    measured under another view or another KB.
 - A direction per cluster.
   - Under a class view, the fit's catalog composition is read between canonical
     relations: the two voices of one relation are one entity whose clusters differ in
@@ -115,6 +133,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Stage-(A) weak labels read an intransitive change verb ("levels increased") as
+  `forward`. Relations listed in the new `data/curated/anticausative.csv` (pairs KB
+  column `is_anticausative`) now read such a mention like an agentless passive
+  (`surface_rule=anticausative`); `DETECTOR_VERSION` is 3. Re-embed to pick it up.
+- Gold import kept the annotator's argument spans when a review fix changed
+  `direction`; they are now dropped, and `.verification.json` counts them as
+  `argument_spans_dropped`.
+- Every canonical KB relation now has a definition. 71 had none, or only "inverse of X".
+  `associated with` is defined as physical association. The annotation prompt shows the
+  definitions, so re-run annotation and re-embed against the regenerated pairs KB.
 - Truncated LLM answers were cached as final. A response cut off at the output limit
   would replay on every later run as an unparsable document with no candidates, and
   raising the limit would not retry it. Reasoning models hit this because their hidden
@@ -177,6 +205,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `correlated with` (RO.0002610) is marked symmetric in `data/curated/symmetric.csv`,
+  as its children `positively` / `negatively correlated with` are; the pairs KB is
+  re-derived. A mention of it now reads `symmetric` under every class view.
 - **Requires Python 3.11+** (was 3.10.6+): patched `keras` releases, pulled in by
   ParametricUMAP, no longer support 3.10.
 - `uv.lock` is excluded from pre-commit; `toml-sort` is the only TOML formatter (with

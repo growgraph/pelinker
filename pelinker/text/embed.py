@@ -450,10 +450,15 @@ def split_predicate_labels(
     entities: list[str],
     nlp,
     symmetric_labels: frozenset[str] = frozenset(),
+    anticausative_labels: frozenset[str] = frozenset(),
 ) -> tuple[list[PredicateSpec], list[str]]:
     """Verb-predicate labels (matched from the parse) and the rest (matched lexically)."""
     return _split_predicate_labels(
-        entities, nlp, symmetric_labels, tokenize=text_to_tokens
+        entities,
+        nlp,
+        symmetric_labels,
+        anticausative_labels,
+        tokenize=text_to_tokens,
     )
 
 
@@ -542,6 +547,7 @@ def extract_and_embed_mentions(
     negative_random_state: np.random.RandomState | None = None,
     on_encoder_batch: Callable[[int, int, int], None] | None = None,
     symmetric_labels: frozenset[str] = frozenset(),
+    anticausative_labels: frozenset[str] = frozenset(),
 ) -> List[dict]:
     """
     Modified to return list of dicts instead of DataFrame for better memory management
@@ -552,7 +558,8 @@ def extract_and_embed_mentions(
     by voice, with ``direction`` and ``surface_rule`` recorded on the row. Other labels
     are matched lexically on lemma windows (``surface_rule="lexical"``). Either way a
     mention site keeps one label (:func:`one_label_per_span`). ``symmetric_labels`` are
-    never given an inverse direction.
+    never given an inverse direction; an intransitive use of an ``anticausative_labels``
+    verb ("levels increased") is read with its subject in the object role.
 
     Negative rows are sampled with :class:`numpy.random.RandomState`. Pass
     ``negative_random_state`` to reuse one RNG across several calls (e.g. successive
@@ -582,7 +589,7 @@ def extract_and_embed_mentions(
     ]
 
     predicate_specs, lexical_entities = split_predicate_labels(
-        entities, nlp, symmetric_labels
+        entities, nlp, symmetric_labels, anticausative_labels
     )
     matcher = PredicateMatcher(predicate_specs)
 

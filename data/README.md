@@ -38,6 +38,7 @@ flowchart TD
         INV["derived/properties.synthesis.2.inverse.csv<br/>same rows + inverse_entity_id"]
         REVIEW["curated/inverse_pairs.review.csv<br/>accept / reject per derived pair"]
         SYMM["curated/symmetric.csv<br/>symmetric ids RO does not flag"]
+        ANTI["curated/anticausative.csv<br/>relations whose verb alternates"]
     end
 
     SYN <-.->|"kept in lockstep"| INV
@@ -46,6 +47,7 @@ flowchart TD
     INV --> DERIVE
     REVIEW -->|"--review-csv"| DERIVE
     SYMM -->|"--symmetric-csv"| DERIVE
+    ANTI -->|"--anticausative-csv"| DERIVE
     RO_CSV -->|"--ro-csv-path<br/>(is_symmetric)"| DERIVE
 
     DERIVE --> PAIRS[["derived/properties.synthesis.2.pairs.csv<br/>GENERATED — do not edit"]]
@@ -71,12 +73,13 @@ flowchart TD
 |---|---|---|
 | `raw/ro.owl`, `raw/GO-CAMs.ttl.gz`, `raw/properties.csv` | source | Upstream ontologies and the GeneWays verb list. Never edited. |
 | `derived/properties.ro.csv` | generated (`extract_properties_ro.py`) | Every RO object property, its declared `owl:inverseOf` and `is_symmetric`. A property is symmetric when RO declares `owl:SymmetricProperty` or defines it by the chain `inverse(P) ∘ P`. |
-| `derived/properties.synthesis.2.csv` | **curated** | The vocabulary: `entity_id,label,description,example`. `merge_properties.py` produced the first draft; the current file is hand-curated and the script does not reproduce it. Uses CRLF line endings, so keep them when editing. |
+| `derived/properties.synthesis.2.csv` | **curated** | The vocabulary: `entity_id,label,description,example`. Every canonical relation needs a `description` that states its sense: the annotation prompt and the reviewer judge each mention against it, so an empty one or "inverse of X" leaves nothing to test. `merge_properties.py` produced the first draft; the current file is hand-curated and the script does not reproduce it. Uses CRLF line endings, so keep them when editing. |
 | `derived/properties.synthesis.2.inverse.csv` | **curated** | The same rows in the same order, plus `inverse_entity_id` for declared RO inverses. It is the input to the pair derivation. Any row added, removed or relabelled in `synthesis.2.csv` must be changed here too. |
 | `curated/inverse_pairs.review.csv` | **curated** | Verdicts on converse pairs found by surface rules: `accept` keeps the pair; `reject` unlinks it, so each member becomes its own canonical form. Keyed on the unordered id pair. Rows with no verdict count as unreviewed. |
 | `curated/symmetric.csv` | **curated** | Extra symmetric ids for entries RO does not flag (GeneWays and PEL verbs). Added to RO's flags. The derivation refuses an id that is not in the KB. |
+| `curated/anticausative.csv` | **curated** | Relations whose verb is also used intransitively with the changed thing as subject ("A increases B" / "B increases"). The flag goes on both members of the pair; the weak labeller reads such an intransitive mention with its subject in the object role. The derivation refuses an id that is not in the KB. |
 | `curated/equivalences.csv` | **curated**, scoring only | Identities the KB implies but does not declare (`tier=kb_implied`), such as a converse minted for a verb later marked symmetric. Read by the scoring reference (`pelinker/eval/reference.py`) and the review sheet's agreement; never by the derivation or the fit, so it cannot change training labels. |
-| `derived/properties.synthesis.2.pairs.csv` | **generated** (`derive_inverse_pairs.py`) | The KB every consumer reads. Adds `inverse_entity_id`, `inverse_label`, `inverse_source`, `needs_review`, `is_symmetric`, `is_canonical`, `canonical_entity_id`. |
+| `derived/properties.synthesis.2.pairs.csv` | **generated** (`derive_inverse_pairs.py`) | The KB every consumer reads. Adds `inverse_entity_id`, `inverse_label`, `inverse_source`, `needs_review`, `is_symmetric`, `is_anticausative`, `is_canonical`, `canonical_entity_id`. |
 | `derived/properties.synthesis.2.pairs.pending_review.csv` | generated | Pairs still awaiting a verdict. Deleted automatically once none are left. |
 | `derived/properties.synthesis.{0,1}.csv`, `*.diverse.csv`, `selected_verbial_props_0.csv` | legacy / derived variants | Older vocabulary versions and entity subsets. Not read by the gold pipeline. |
 | `ground_truth/`, `test/` | fixtures | Test and sample data. |
@@ -131,6 +134,11 @@ anything non-obvious. Then run the derivation again until nothing is pending.
 run the derivation. A symmetric entry loses any surface-rule pairing, so no reject verdict
 is needed for it.
 
+**Mark a relation anticausative.** Add `entity_id,label,note` to
+`curated/anticausative.csv` when the intransitive subject of its verb is the thing that
+changes ("levels increased"), not a causer with the object left out. Then run the
+derivation and re-embed: the weak labels of such mentions change direction.
+
 **Regenerate RO flags after updating `raw/ro.owl`.** `rdflib` is in the `preprocess`
 extra:
 
@@ -149,7 +157,8 @@ Check the log: `Needing review: 0` means the pairs KB is ready to annotate again
 ## What an edit invalidates
 
 Any change that alters the canonical label list also changes the text of the annotation
-prompt. That covers a label, a canonical member, a symmetric flag or a pair verdict.
+prompt. That covers a label, a description (shown as each label's definition), a
+canonical member, a symmetric flag or a pair verdict.
 
 - **LLM annotation cache:** misses for every document, so re-run `annotate_llm.py`.
   Existing `gold.*.json` files were built against the old KB.

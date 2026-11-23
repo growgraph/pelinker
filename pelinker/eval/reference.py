@@ -9,24 +9,62 @@ tiers:
 - **tier 1** (``kb_implied``): identities the KB implies but does not declare, listed in an
   equivalences file. For example, a converse minted for a verb that was later marked
   symmetric is the same relation as that verb;
-- **tier 2**: synonymy and polysemy verdicts from blind adjudication, which join this
-  module with the revision sheet.
+- **tier 2**: verdicts from blind adjudication. A ``synonym`` or ``subsumption`` row folds
+  one relation onto another; a sense assignment splits one relation's gold mentions into
+  senses.
 
 T̂ is used for scoring only. Training labels come from :mod:`pelinker.kb.classes`, which
 accepts no judgement about the KB, so nothing here can reach the fit it is used to score.
+
+:func:`load_reference` assembles one named reference from these tiers: ``kb`` is tier 0
+alone (the KB as the truth, G_KB); ``adj_syn`` adds tier 1, synonym merges and senses
+(G_adj); ``adj_syn_sub`` also folds subsumption.
 """
 
 from __future__ import annotations
 
 import pathlib
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Literal, get_args
 
 import pandas as pd
 
-from pelinker.kb.classes import canonical_id_map, symmetric_ids
+from pelinker.kb.classes import (
+    CLASS_SEPARATOR,
+    DIRECTION_FORWARD,
+    DIRECTION_INVERSE,
+    DIRECTION_SYMMETRIC,
+    canonical_id_map,
+    symmetric_ids,
+)
 
 EQUIVALENCE_COLUMNS = ("entity_id", "equivalent_to", "tier", "note")
 TIER_KB_IMPLIED = "kb_implied"
-EQUIVALENCE_TIERS = (TIER_KB_IMPLIED,)
+TIER_SYNONYM = "synonym"
+TIER_SUBSUMPTION = "subsumption"
+EQUIVALENCE_TIERS = (TIER_KB_IMPLIED, TIER_SYNONYM, TIER_SUBSUMPTION)
+
+ReferenceName = Literal["kb", "adj_syn", "adj_syn_sub"]
+REFERENCE_NAMES: tuple[ReferenceName, ...] = get_args(ReferenceName)
+REFERENCE_TIERS: dict[ReferenceName, tuple[str, ...]] = {
+    "kb": (),
+    "adj_syn": (TIER_KB_IMPLIED, TIER_SYNONYM),
+    "adj_syn_sub": (TIER_KB_IMPLIED, TIER_SYNONYM, TIER_SUBSUMPTION),
+}
+"""Equivalence tiers each reference folds, beyond tier 0 which every reference applies."""
+
+Granularity = Literal["relation", "relation_direction"]
+
+SpanKey = tuple[int, int, int]
+"""``(itext, a, b)`` of a gold span, as in :class:`~pelinker.kb.ground_truth.GtSpan`."""
+
+SENSE_SEPARATOR = "#"
+"""Joins a relation and an adjudicated sense in a class key (``"regulates#2"``)."""
+
+DIRECTION_UNANNOTATED = "na"
+
+_FLIP = {DIRECTION_FORWARD: DIRECTION_INVERSE, DIRECTION_INVERSE: DIRECTION_FORWARD}
 
 
 def load_equivalences(
@@ -102,3 +140,94 @@ def fold_map(
 def folded_symmetric_ids(kb: pd.DataFrame, fold: dict[str, str]) -> frozenset[str]:
     """Representatives of symmetric relations, where direction carries no information."""
     return frozenset(fold.get(entity_id, entity_id) for entity_id in symmetric_ids(kb))
+
+
+@dataclass(frozen=True)
+class Reference:
+    """One named T̂: the fold, the symmetric relations and the senses gold is scored in."""
+
+    name: ReferenceName
+    canonical: dict[str, str]
+    """Tier 0 only: each KB id → its converse pair's canonical member."""
+    fold: dict[str, str]
+    """Every tier the reference applies: each KB id → its class representative."""
+    symmetric: frozenset[str]
+    """Representatives of symmetric relations, whose direction carries no information."""
+    senses: Mapping[SpanKey, str] = field(default_factory=dict)
+    """Gold span → adjudicated sense of its relation; empty under ``kb``."""
+
+    def relation_of(self, entity_id: str) -> str:
+        """The class representative of ``entity_id``; an unknown id is left alone."""
+        return self.fold.get(entity_id, entity_id)
+
+    def direction_of(self, entity_id: str, direction: str | None) -> str:
+        """``direction`` re-read against the representative of ``entity_id``.
+
+        Gold direction is relative to the annotated entry. Folding a converse member onto
+        its canonical member reverses the reading; any symmetric representative reads
+        ``symmetric``. A missing direction stays ``na``, its own class at
+        ``relation_direction`` granularity, rather than being guessed.
+        """
+        if self.relation_of(entity_id) in self.symmetric:
+            return DIRECTION_SYMMETRIC
+        if direction is None or direction == DIRECTION_UNANNOTATED:
+            return DIRECTION_UNANNOTATED
+        if direction == DIRECTION_SYMMETRIC:
+            return DIRECTION_SYMMETRIC
+        if direction not in _FLIP:
+            raise ValueError(f"unknown direction {direction!r} on {entity_id!r}")
+        is_converse_member = self.canonical.get(entity_id, entity_id) != entity_id
+        return _FLIP[direction] if is_converse_member else direction
+
+    def class_of(
+        self,
+        entity_id: str,
+        direction: str | None,
+        *,
+        granularity: Granularity,
+        span: SpanKey | None = None,
+    ) -> str:
+        """The gold class of one annotated span under this reference."""
+        relation = self.relation_of(entity_id)
+        sense = self.senses.get(span) if span is not None else None
+        if sense:
+            relation = f"{relation}{SENSE_SEPARATOR}{sense}"
+        if granularity == "relation":
+            return relation
+        rel_dir = self.direction_of(entity_id, direction)
+        if rel_dir == DIRECTION_SYMMETRIC:
+            return relation
+        return f"{relation}{CLASS_SEPARATOR}{rel_dir}"
+
+
+def load_reference(
+    kb: pd.DataFrame,
+    name: ReferenceName,
+    *,
+    equivalences: pd.DataFrame | None = None,
+    senses: Mapping[SpanKey, str] | None = None,
+) -> Reference:
+    """Assemble the reference ``name`` from tier 0, the equivalences and the senses.
+
+    Each reference folds only the equivalence rows of its tiers
+    (:data:`REFERENCE_TIERS`), so one set of inputs serves all three. ``kb`` applies tier
+    0 alone and ignores the equivalences and the senses: G_KB is P as the truth.
+    """
+    if name not in REFERENCE_TIERS:
+        raise ValueError(
+            f"unknown reference {name!r}; expected one of {REFERENCE_NAMES}"
+        )
+    tiers = REFERENCE_TIERS[name]
+    applied = (
+        None
+        if equivalences is None
+        else equivalences.loc[equivalences["tier"].isin(tiers)]
+    )
+    fold = fold_map(kb, applied)
+    return Reference(
+        name=name,
+        canonical=canonical_id_map(kb),
+        fold=fold,
+        symmetric=folded_symmetric_ids(kb, fold),
+        senses=dict(senses or {}) if tiers else {},
+    )

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 
 import pandas as pd
@@ -16,7 +17,13 @@ from pelinker.core.config import (
     TransformConfig,
 )
 from pelinker.model import Linker
-from pelinker.search.scale_curve import SCALE_CURVE_SCHEMA, load_scale_curve
+from pelinker.cli.fit import _warn_on_scale_curve_view
+from pelinker.kb.classes import file_sha256
+from pelinker.search.scale_curve import (
+    SCALE_CURVE_SCHEMA,
+    load_scale_curve,
+    load_scale_curve_file,
+)
 from pelinker.core.scaling import ScaleRung, fit_scale_curve
 
 
@@ -155,3 +162,60 @@ def test_loader_rejects_an_unknown_schema(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="expected schema"):
         load_scale_curve(path)
+
+
+def _write_curve_file(path: Path, **view: str | None) -> None:
+    payload = {"schema": SCALE_CURVE_SCHEMA, "curve": _curve().to_jsonable(), **view}
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def test_the_curve_file_carries_its_class_view_and_kb_hash(tmp_path: Path) -> None:
+    path = tmp_path / "scale_curve.json"
+    _write_curve_file(path, class_view="reldir", class_kb_sha256="ab" * 32)
+
+    record = load_scale_curve_file(path)
+
+    assert record.effective_class_view == "reldir"
+    assert record.class_kb_sha256 == "ab" * 32
+    assert record.curve.rungs == _curve().rungs
+
+
+def test_a_curve_file_without_a_view_was_measured_on_raw_labels(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "scale_curve.json"
+    _write_curve_file(path)
+
+    record = load_scale_curve_file(path)
+
+    assert record.class_view is None
+    assert record.effective_class_view == "raw"
+
+
+def test_the_fit_warns_when_the_curve_used_another_class_view(caplog) -> None:
+    with caplog.at_level(logging.WARNING, logger="pelinker.cli.fit"):
+        _warn_on_scale_curve_view("raw", None, "reldir", None)
+
+    assert "different reference partition" in caplog.text
+
+
+def test_the_fit_warns_when_the_curve_used_another_kb(tmp_path: Path, caplog) -> None:
+    kb = tmp_path / "kb.csv"
+    kb.write_text("entity_id,label\nP1,binds\n", encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING, logger="pelinker.cli.fit"):
+        _warn_on_scale_curve_view("reldir", "0" * 64, "reldir", kb)
+
+    assert "--class-kb-path" in caplog.text
+
+
+def test_a_curve_matching_the_fit_view_and_kb_is_not_warned(
+    tmp_path: Path, caplog
+) -> None:
+    kb = tmp_path / "kb.csv"
+    kb.write_text("entity_id,label\nP1,binds\n", encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING, logger="pelinker.cli.fit"):
+        _warn_on_scale_curve_view("reldir", file_sha256(kb), "reldir", kb)
+
+    assert caplog.text == ""

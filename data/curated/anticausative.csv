@@ -1,0 +1,6 @@
+entity_id,label,note
+PEL.000016,increases,"A increases B / B increases: the intransitive subject is what grows"
+PEL.000029,reduces,"A reduces B / B reduced (to): the intransitive subject is what shrinks"
+PEL.000007,degrades,"A degrades B / B degrades: the intransitive subject is what breaks down"
+PEL.000031,reverts,"A reverts B / B reverts: the intransitive subject is what returns to its state"
+PEL.000033,shuts,"A shuts B / B shuts (down): the intransitive subject is what ceases"

@@ -231,8 +231,21 @@ def test_curated_ids_are_symmetric_on_top_of_ro() -> None:
     }
 
 
-def test_load_symmetric_reads_entity_ids(tmp_path: Path) -> None:
+def test_a_curated_sheet_yields_its_entity_ids(tmp_path: Path) -> None:
     sheet = tmp_path / "symmetric.csv"
     sheet.write_text("entity_id,label,note\nPEL.3,binds to,\n,,\n", encoding="utf-8")
 
-    assert dip.load_symmetric(sheet) == frozenset({"PEL.3"})
+    assert dip.load_curated_ids(sheet) == frozenset({"PEL.3"})
+
+
+def test_an_anticausative_relation_flags_both_members_of_its_pair(paired) -> None:
+    """The alternation belongs to the relation, so its converse entry carries it too."""
+    out = dip.attach_anticausative(paired, frozenset({"PEL.1"}))
+
+    assert out.set_index("entity_id")["is_anticausative"].to_dict() == {
+        "PEL.1": True,
+        "RO.2": True,
+        "PEL.3": False,
+        "PEL.4": False,
+        "PEL.9": False,
+    }

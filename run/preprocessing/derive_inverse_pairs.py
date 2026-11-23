@@ -29,6 +29,11 @@ pair them: a symmetric label that
 merely looks passive ("connected to") would otherwise be folded onto an unrelated
 look-alike ("connects").
 
+**Anticausative relations** are flagged ``is_anticausative`` from a curated list
+(``--anticausative-csv``), on both members of the pair: their verb is also used
+intransitively with the changed thing as subject ("levels increased"), which the weak
+labeller reads with that subject in the object role.
+
 Each pair also gets a **canonical member**. This matters for annotation: while the KB
 holds both members, a passive mention has two equally valid encodings — ("regulated by",
 forward) or ("regulates", inverse) — and letting an annotator choose either is exactly the
@@ -39,7 +44,8 @@ smaller entity id so the choice is stable.
 
 Output: ``data/derived/properties.synthesis.2.pairs.csv`` — the KB plus
 ``inverse_entity_id`` / ``inverse_label`` / ``inverse_source`` / ``needs_review`` /
-``is_symmetric`` / ``is_canonical`` / ``canonical_entity_id``. This is the KB the gold
+``is_symmetric`` / ``is_anticausative`` / ``is_canonical`` / ``canonical_entity_id``. This
+is the KB the gold
 pipeline consumes; the ``*.inverse.csv`` read here is its *input*, and has none of those
 columns.
 
@@ -58,7 +64,8 @@ Usage:
         --output-path data/derived/properties.synthesis.2.pairs.csv \
         --review-csv data/curated/inverse_pairs.review.csv \
         --ro-csv-path data/derived/properties.ro.csv \
-        --symmetric-csv data/curated/symmetric.csv
+        --symmetric-csv data/curated/symmetric.csv \
+        --anticausative-csv data/curated/anticausative.csv
 """
 
 from __future__ import annotations
@@ -120,12 +127,26 @@ def attach_symmetry(
     return work
 
 
-def load_symmetric(path: str | Path) -> frozenset[str]:
-    """Curated symmetric entity ids (``entity_id`` column; ``label``/``note`` are for people)."""
+def load_curated_ids(path: str | Path) -> frozenset[str]:
+    """Entity ids of a curated sheet (``entity_id`` column; ``label``/``note`` for people)."""
     sheet = pd.read_csv(path, dtype=str).fillna("")
     if "entity_id" not in sheet.columns:
-        raise click.ClickException(f"{path}: symmetric sheet needs an entity_id column")
+        raise click.ClickException(f"{path}: curated sheet needs an entity_id column")
     return frozenset(e.strip() for e in sheet["entity_id"] if e.strip())
+
+
+def attach_anticausative(paired: pd.DataFrame, curated: frozenset[str]) -> pd.DataFrame:
+    """Flag ``is_anticausative`` on each curated relation and on its converse entry.
+
+    A relation is anticausative when its verb alternates and the intransitive subject is
+    the thing that changes ("A increases B" / "B increases"); the weak labeller then reads
+    such a mention with its subject in the object role.
+    """
+    work = paired.copy()
+    ids = work["entity_id"].astype(str)
+    inverse = work["inverse_entity_id"].astype("string").fillna("")
+    work["is_anticausative"] = ids.isin(curated) | inverse.isin(curated)
+    return work
 
 
 def derive_pairs(kb: pd.DataFrame, nlp) -> pd.DataFrame:
@@ -356,6 +377,15 @@ def pending_review_sheet(paired: pd.DataFrame) -> pd.DataFrame:
     show_default=True,
     help="Curated symmetric entity ids, for entries RO does not declare. Optional.",
 )
+@click.option(
+    "--anticausative-csv",
+    default="data/curated/anticausative.csv",
+    show_default=True,
+    help=(
+        "Curated ids of relations whose verb alternates with the changed thing as "
+        "intransitive subject ('levels increased'). Optional."
+    ),
+)
 @click.option("--nlp-model", default="en_core_web_lg", show_default=True)
 def main(
     kb_csv_path: str,
@@ -363,6 +393,7 @@ def main(
     review_csv: str,
     ro_csv_path: str,
     symmetric_csv: str,
+    anticausative_csv: str,
     nlp_model: str,
 ) -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -372,13 +403,20 @@ def main(
     if ro is None:
         logger.warning("No RO extraction at %s — RO symmetry is not applied", ro_path)
     sym_path = Path(symmetric_csv).expanduser()
-    curated = load_symmetric(sym_path) if sym_path.exists() else frozenset()
+    curated = load_curated_ids(sym_path) if sym_path.exists() else frozenset()
     unknown = curated - set(kb["entity_id"].astype(str))
     if unknown:
         raise click.ClickException(
             f"{sym_path}: ids not in the KB: {', '.join(sorted(unknown))}"
         )
     kb = attach_symmetry(kb, ro, curated)
+    anti_path = Path(anticausative_csv).expanduser()
+    anticausative = load_curated_ids(anti_path) if anti_path.exists() else frozenset()
+    unknown = anticausative - set(kb["entity_id"].astype(str))
+    if unknown:
+        raise click.ClickException(
+            f"{anti_path}: ids not in the KB: {', '.join(sorted(unknown))}"
+        )
     nlp = spacy.load(nlp_model, exclude=["parser", "ner"])
 
     paired = derive_pairs(kb, nlp)
@@ -392,6 +430,9 @@ def main(
         logger.info(
             "No review sheet at %s — every derived pair stays unreviewed", review_path
         )
+
+    # After the review: the flag follows the pairs the curator kept.
+    paired = attach_anticausative(paired, anticausative)
 
     pending = pending_review_sheet(paired)
     pending_path = Path(output_path).with_suffix(".pending_review.csv")
@@ -413,6 +454,7 @@ def main(
     logger.info("By rule: %s", counts)
     logger.info("Needing review: %d", int(paired["needs_review"].sum()))
     logger.info("Symmetric: %d", int(paired["is_symmetric"].sum()))
+    logger.info("Anticausative: %d", int(paired["is_anticausative"].sum()))
     logger.info(
         "Canonical labels offered to annotation: %d of %d",
         int(paired["is_canonical"].sum()),
@@ -428,6 +470,7 @@ def main(
         "inverse_source",
         "needs_review",
         "is_symmetric",
+        "is_anticausative",
         "is_canonical",
         "canonical_entity_id",
         "example",

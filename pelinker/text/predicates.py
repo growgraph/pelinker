@@ -23,7 +23,11 @@ in the text gets **at most one** label:
   may be absent ("NF-kB was activated");
 - among candidates, the most specific wins: every modifier of the label must modify the
   verb in the text;
-- a symmetric relation is never flipped: its direction is ``symmetric``.
+- a symmetric relation is never flipped: its direction is ``symmetric``;
+- for a relation declared ``anticausative`` (its verb alternates: "A increases B" /
+  "B increases"), an active mention with no object of its own and none shared with a
+  coordinated verb is read like an agentless passive (rule ``anticausative``): its
+  subject is the thing that changes, which fills the label's object role.
 
 The embedded span is the verb token, extended to the label's modifier when that modifier
 immediately precedes it ("negatively regulated"). This matches what prediction proposes —
@@ -97,10 +101,12 @@ _COPULAS = frozenset({"is", "are", "be", "was", "were"})
 # Dependency labels that mark a passive clause on the verb's children.
 _PASSIVE_CHILD_DEPS = frozenset({"auxpass", "nsubjpass", "agent"})
 _PREP_CHILD_DEPS = frozenset({"prep", "agent", "dative", "prt"})
+_OBJECT_DEPS = frozenset({"dobj", "obj", "dative"})
 
 DIRECTION_FORWARD = "forward"
 DIRECTION_INVERSE = "inverse"
 DIRECTION_SYMMETRIC = "symmetric"
+ANTICAUSATIVE_RULE = "anticausative"
 
 
 def is_passive_form(label: str) -> bool:
@@ -122,6 +128,7 @@ class PredicateSpec:
     prep: str | None
     passive: bool
     symmetric: bool = False
+    anticausative: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -140,6 +147,7 @@ def predicate_spec(
     nlp,
     *,
     symmetric: bool = False,
+    anticausative: bool = False,
     tokenize: Callable[..., list[SimplifiedToken]] = text_to_tokens,
 ) -> PredicateSpec | None:
     """Reduce ``label`` to a verb predicate, or ``None`` when it is not one.
@@ -147,6 +155,8 @@ def predicate_spec(
     The head is lemmatized inside a template sentence rather than alone: a bare label
     ("regulates", "controls") is as likely to be tagged a noun as a verb, and its lemma
     then depends on that guess. ``tokenize`` is the ``(nlp, text)`` tokenizer to use.
+    ``anticausative`` declares that the relation's verb is also used intransitively with
+    the changed thing as subject ("levels increased").
     """
     words = label.split()
     while len(words) > 1 and words[0].lower() in _COPULAS:
@@ -184,6 +194,7 @@ def predicate_spec(
         prep=prep,
         passive=passive,
         symmetric=symmetric,
+        anticausative=anticausative,
     )
 
 
@@ -254,6 +265,12 @@ class PredicateMatcher:
             if voiced is None:
                 continue
             voice, rule = voiced
+            if (
+                voice == "active"
+                and any(s.anticausative for s in specs)
+                and not _has_object(i, by_i, children)
+            ):
+                voice, rule = "passive", ANTICAUSATIVE_RULE
             chosen = _choose(specs, kids, passive=voice == "passive")
             if chosen is None:
                 continue
@@ -274,6 +291,29 @@ class PredicateMatcher:
                 )
             )
         return matches
+
+
+def _has_object(
+    i: int,
+    by_i: dict[int, SimplifiedToken],
+    children: dict[int, list[SimplifiedToken]],
+) -> bool:
+    """Whether verb ``i`` takes an object, its own or one shared through coordination.
+
+    The parser attaches a shared object to one conjunct only ("increased or reduced the
+    level": ``level`` hangs on ``reduced``), so every verb coordinated with ``i`` counts.
+    """
+    group = {i} | {c.i for c in children.get(i, []) if c.dep == "conj"}
+    token = by_i[i]
+    if token.dep == "conj" and token.head_i is not None:
+        group |= {token.head_i}
+        group |= {c.i for c in children.get(token.head_i, []) if c.dep == "conj"}
+    return any(
+        c.dep in _OBJECT_DEPS
+        for j in group
+        if j is not None
+        for c in children.get(j, [])
+    )
 
 
 def _choose(

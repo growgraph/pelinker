@@ -3,7 +3,7 @@ from __future__ import annotations
 import sys
 import tempfile
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 import dataclasses
 from dataclasses import dataclass, replace
 from typing import TypedDict, cast
@@ -100,6 +100,7 @@ from pelinker.linker.kb_lemma import (
 )
 from pelinker.core.onto import (
     MAX_LENGTH,
+    Expression,
     MentionCandidate,
     NEGATIVE_LABEL,
     WordGrouping,
@@ -735,6 +736,38 @@ def _finalize_linker_cluster_state(
     )
     linker._strip_training_metrics_for_prediction()
     linker._fit_clustering_report = fit_report
+
+
+@dataclass(frozen=True, slots=True)
+class _ScreenedRowScores:
+    """Per-row outputs of the manifold, the cluster head and the OOV gate."""
+
+    cluster_ids: np.ndarray
+    membership: np.ndarray
+    pca_residual: np.ndarray
+    pca_mahalanobis: np.ndarray
+    entropy: np.ndarray
+    projection_score: np.ndarray
+    is_oov: np.ndarray
+
+
+@dataclass(frozen=True, slots=True)
+class RowDecision:
+    """What each gate of :meth:`Linker.predict` says about one row, unthresholded.
+
+    Fields after ``screener_pass`` are ``None`` when the screener rejected the row,
+    since no later gate runs on it.
+    """
+
+    screener_pass: bool
+    oov_pass: bool | None = None
+    cluster_id: int | None = None
+    """``-1`` is noise."""
+    membership: float | None = None
+    entity_id: str | None = None
+    """KB-out id of the cluster; ``None`` for noise or a cluster without one."""
+    direction: str | None = None
+    """The cluster's dominant direction, for a linker fitted under a class view."""
 
 
 class EntityPredictionRow(TypedDict):
@@ -1727,6 +1760,7 @@ class Linker:
         max_length: int | None,
         *,
         use_gpu: bool,
+        keep: Callable[[Expression], bool] | None = keep_expression_for_prediction,
     ) -> tuple[torch.Tensor | None, list[MentionCandidate], object]:
         """Run encoders + spaCy and build the fused mention tensor and mention rows.
 
@@ -1736,9 +1770,10 @@ class Linker:
         ``ichunk``, ``word_grouping`` and ``lemma`` (space-joined token lemmas, used for
         KB-match lookups).
 
-        Mentions are filtered with :func:`~pelinker.text.tokenize.keep_expression_for_prediction`
-        (drop windows containing punctuation; drop windows whose tokens are all stop
-        words).
+        Mentions are filtered with ``keep``, by default
+        :func:`~pelinker.text.tokenize.keep_expression_for_prediction` (drop windows
+        containing punctuation; drop windows whose tokens are all stop words). ``None``
+        keeps every window.
         """
         if self.embedding_metadata is None:
             raise ValueError(
@@ -1765,8 +1800,7 @@ class Linker:
 
         primary = report_batches[0]
         tt_lists = [
-            extract_ordered_mention_tensors(rb, keep=keep_expression_for_prediction)
-            for rb in report_batches
+            extract_ordered_mention_tensors(rb, keep=keep) for rb in report_batches
         ]
         self._mention_tensor_lists_aligned(tt_lists)
 
@@ -1777,7 +1811,7 @@ class Linker:
             expression_container = primary[wg]
             for expr_holder in expression_container.expression_data:
                 for expr, _tt in zip(expr_holder.expressions, expr_holder.tt):
-                    if not keep_expression_for_prediction(expr):
+                    if keep is not None and not keep(expr):
                         continue
                     mention_text = ""
                     offset: int | None = None
@@ -1979,6 +2013,103 @@ class Linker:
             )
         return rows
 
+    def encode_windows(
+        self,
+        texts: Sequence[str],
+        max_length: int | None = None,
+        *,
+        use_gpu: bool = False,
+    ) -> tuple[torch.Tensor | None, list[MentionCandidate]]:
+        """Every W1–W3 window of ``texts``, unfiltered, with its fused vector.
+
+        These are the windows stage (A) draws its training vectors from. :meth:`predict`
+        drops windows with punctuation or only stop words; a caller forcing a decision
+        on a given span needs that span's window even when it would be dropped.
+        """
+        tt, mentions, _primary = self._encode_mentions(
+            texts, max_length, use_gpu=use_gpu, keep=None
+        )
+        return tt, mentions
+
+    def _score_screened_rows(self, embeddings_np: np.ndarray) -> _ScreenedRowScores:
+        """Manifold, cluster assignment and OOV gate for rows the screener kept."""
+        assert self.transformer is not None
+        umap_k, _, res_k, mah_k, ent_k = self.transformer.transform(embeddings_np)
+        if self.entity_head is not None:
+            cl_k, cp_k = self.entity_head.predict(umap_k)
+        else:
+            assert self.clusterer is not None
+            cl_k, cp_k = approximate_predict(self.clusterer, umap_k)
+        n = embeddings_np.shape[0]
+        mo = self.projection
+        if mo is not None:
+            X3 = np.column_stack(
+                [
+                    np.asarray(res_k, dtype=np.float64),
+                    np.asarray(mah_k, dtype=np.float64),
+                    np.asarray(ent_k, dtype=np.float64),
+                ]
+            )
+            oov_scores = mo.score(X3)
+            oov_gate = mo.is_oov(X3)
+        else:
+            oov_scores = np.full(n, np.nan, dtype=np.float64)
+            oov_gate = np.zeros(n, dtype=bool)
+        return _ScreenedRowScores(
+            cluster_ids=cl_k.astype(np.int64, copy=False),
+            membership=np.asarray(cp_k, dtype=np.float64).ravel(),
+            pca_residual=res_k,
+            pca_mahalanobis=mah_k,
+            entropy=ent_k,
+            projection_score=oov_scores,
+            is_oov=np.asarray(oov_gate, dtype=bool),
+        )
+
+    def decide_rows(self, embeddings: torch.Tensor) -> list[RowDecision]:
+        """Every gate's verdict on every row, with no threshold and nothing dropped.
+
+        :meth:`predict` keeps a row only when the screener passes it, the OOV gate
+        passes it, its cluster is not noise, the cluster has a KB-out entity and the
+        membership clears the threshold. Scoring a forced decision on a given span needs
+        each of those verdicts separately, so they are returned per row.
+        """
+        if self.transformer is None or self.screener is None:
+            raise ValueError(
+                "Screener and Transformer must be fitted before prediction"
+            )
+        if self.entity_head is None and self.clusterer is None:
+            raise ValueError(
+                "Either entity_head (compact) or clusterer (legacy) must be fitted "
+                "before prediction"
+            )
+        embeddings_np = embeddings.detach().cpu().numpy()
+        screener_neg = self.screener.predict_is_negative(embeddings_np)
+        decisions = [RowDecision(screener_pass=False) for _ in range(len(screener_neg))]
+        idx_keep = np.flatnonzero(~screener_neg)
+        if len(idx_keep) == 0:
+            return decisions
+        kept = self._score_screened_rows(embeddings_np[idx_keep])
+        for j, row_i in enumerate(idx_keep):
+            cluster_id = int(kept.cluster_ids[j])
+            entity_id = (
+                None
+                if cluster_id == -1
+                else self.cluster_id_to_entity_id.get(cluster_id)
+            )
+            decisions[int(row_i)] = RowDecision(
+                screener_pass=True,
+                oov_pass=not bool(kept.is_oov[j]),
+                cluster_id=cluster_id,
+                membership=float(kept.membership[j]),
+                entity_id=entity_id,
+                direction=(
+                    self.cluster_direction.get(entity_id)
+                    if entity_id is not None and self.cluster_direction
+                    else None
+                ),
+            )
+        return decisions
+
     def _predict_with_clustering(
         self,
         embeddings: torch.Tensor,
@@ -2056,16 +2187,10 @@ class Linker:
                 )
             return [], None
 
-        emb_k = embeddings_np[idx_keep]
-        _umap_k, _, res_k, mah_k, ent_k = self.transformer.transform(emb_k)
-        if use_head:
-            assert self.entity_head is not None
-            cl_k, cp_k = self.entity_head.predict(_umap_k)
-        else:
-            assert self.clusterer is not None
-            cl_k, cp_k = approximate_predict(self.clusterer, _umap_k)
-        cl_arr = cl_k.astype(np.int64, copy=False)
-        cp_arr = np.asarray(cp_k, dtype=np.float64).ravel()
+        kept = self._score_screened_rows(embeddings_np[idx_keep])
+        cl_arr, cp_arr = kept.cluster_ids, kept.membership
+        res_k, mah_k, ent_k = kept.pca_residual, kept.pca_mahalanobis, kept.entropy
+        oov_scores_k, oov_gate_k = kept.projection_score, kept.is_oov
         combined_k = np.maximum.reduce(
             [
                 self._zscore(res_k),
@@ -2073,20 +2198,6 @@ class Linker:
                 self._zscore(ent_k),
             ]
         )
-        mo = self.projection
-        if mo is not None:
-            X3 = np.column_stack(
-                [
-                    np.asarray(res_k, dtype=np.float64),
-                    np.asarray(mah_k, dtype=np.float64),
-                    np.asarray(ent_k, dtype=np.float64),
-                ]
-            )
-            oov_scores_k = mo.score(X3)
-            oov_gate_k = mo.is_oov(X3)
-        else:
-            oov_scores_k = np.full(len(idx_keep), np.nan, dtype=np.float64)
-            oov_gate_k = np.zeros(len(idx_keep), dtype=bool)
 
         for j, mention_i in enumerate(idx_keep):
             item = mentions[int(mention_i)]
