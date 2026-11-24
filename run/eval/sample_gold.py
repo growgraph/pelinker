@@ -75,7 +75,7 @@ from pelinker.eval import sample_quality as sq
 from pelinker.text.mentions import (
     DETECTOR_VERSION,
     MentionDetector,
-    kb_flagged_labels,
+    VerbFlags,
 )
 from pelinker.text.tokenize import tokens_from_doc
 
@@ -464,8 +464,7 @@ def main(
         detector = MentionDetector(
             labels,
             nlp,
-            kb_flagged_labels(kb, "is_symmetric"),
-            kb_flagged_labels(kb, "is_anticausative"),
+            VerbFlags.from_kb(kb),
         )
         logger.info(
             "Detecting mentions in %d eligible abstracts (%d verb labels)",

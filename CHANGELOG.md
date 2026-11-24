@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Weak labels get three sense rules, declared in curated data and carried by the pairs KB.
+  `data/curated/epistemic.csv` (`is_epistemic`) drops a mention of a verb that also means
+  "find out" when it reads that way (passive, clausal complement, first-person subject,
+  purpose infinitive), today `determines`. `data/curated/idiom_prep.csv` (`idiom_prep`)
+  drops a mention whose verb takes a preposition that makes it an idiom, today `controls`
+  with "for" ("controlling for age"). `data/curated/read_as.csv`
+  (`read_as_entity_id`) records a relation under another (`surface_rule=read_as`), today
+  `associated with` under `correlated with`. The KB flags reach the matcher as one
+  `VerbFlags` (`VerbFlags.from_kb`), which replaces the positional label sets of
+  `MentionDetector`, `split_predicate_labels` and `extract_and_embed_mentions`.
+  `DETECTOR_VERSION` is 4. Re-embed to pick it up.
+
 - A scoring-only reference inventory (`pelinker/eval/reference.py`). `fold_map` folds
   each KB id onto its class representative: converse members onto their canonical member
   (tier 0), then along the KB-implied identities of an equivalences file (tier 1,
@@ -141,8 +153,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `direction`; they are now dropped, and `.verification.json` counts them as
   `argument_spans_dropped`.
 - Every canonical KB relation now has a definition. 71 had none, or only "inverse of X".
-  `associated with` is defined as physical association. The annotation prompt shows the
-  definitions, so re-run annotation and re-embed against the regenerated pairs KB.
+  `associated with` is defined as physical association. `activates`, `reverts`,
+  `stimulates` and `suppresses` lost their narrow dictionary senses. The annotation prompt
+  shows the definitions, so re-run annotation against the regenerated pairs KB; embeddings
+  do not read definitions.
 - Truncated LLM answers were cached as final. A response cut off at the output limit
   would replay on every later run as an unparsable document with no candidates, and
   raising the limit would not retry it. Reasoning models hit this because their hidden

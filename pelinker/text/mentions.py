@@ -16,7 +16,7 @@ No embeddings are computed here; :mod:`pelinker.text.embed` adds them for the fi
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, TypeVar
 
 from pelinker.core.onto import SimplifiedToken
@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 LEXICAL_RULE = "lexical"
 # Bump when detection rules change: caches of detected mentions (the gold sampler's pool)
 # key on it, so a stale cache is recomputed rather than silently reused.
-DETECTOR_VERSION = "3"
+DETECTOR_VERSION = "4"
 MAX_LEXICAL_WINDOW = 4
 
 T = TypeVar("T")
@@ -60,11 +60,54 @@ def kb_flagged_labels(kb: pd.DataFrame, column: str) -> frozenset[str]:
     return frozenset(kb.loc[kb[column].fillna(False).astype(bool), "label"].astype(str))
 
 
+def kb_label_values(kb: pd.DataFrame, column: str) -> dict[str, str]:
+    """Label → the value of a string ``column`` (``idiom_prep``), where it is set."""
+    if column not in kb.columns:
+        return {}
+    rows = kb.loc[kb[column].notna()]
+    pairs = zip(rows["label"], rows[column], strict=True)
+    return {str(label): str(value) for label, value in pairs}
+
+
+def kb_read_as(kb: pd.DataFrame) -> dict[str, str]:
+    """Label → the label its mentions are recorded under (``read_as_entity_id``)."""
+    if "read_as_entity_id" not in kb.columns:
+        return {}
+    label_of = dict(zip(kb["entity_id"].astype(str), kb["label"].astype(str)))
+    rows = kb.loc[kb["read_as_entity_id"].notna()]
+    pairs = zip(rows["label"], rows["read_as_entity_id"], strict=True)
+    return {str(label): label_of[str(target)] for label, target in pairs}
+
+
+@dataclasses.dataclass(frozen=True)
+class VerbFlags:
+    """What the pairs KB declares about relations' verbs, keyed by label.
+
+    See :mod:`pelinker.text.predicates` for what each flag does to a mention.
+    """
+
+    symmetric: frozenset[str] = frozenset()
+    anticausative: frozenset[str] = frozenset()
+    epistemic: frozenset[str] = frozenset()
+    idiom_prep: Mapping[str, str] = dataclasses.field(default_factory=dict)
+    read_as: Mapping[str, str] = dataclasses.field(default_factory=dict)
+
+    @classmethod
+    def from_kb(cls, kb: pd.DataFrame) -> VerbFlags:
+        """The flags of a pairs KB; a KB without a column declares nothing for it."""
+        return cls(
+            symmetric=kb_flagged_labels(kb, "is_symmetric"),
+            anticausative=kb_flagged_labels(kb, "is_anticausative"),
+            epistemic=kb_flagged_labels(kb, "is_epistemic"),
+            idiom_prep=kb_label_values(kb, "idiom_prep"),
+            read_as=kb_read_as(kb),
+        )
+
+
 def split_predicate_labels(
     labels: Iterable[str],
     nlp,
-    symmetric_labels: frozenset[str] = frozenset(),
-    anticausative_labels: frozenset[str] = frozenset(),
+    flags: VerbFlags = VerbFlags(),
     *,
     tokenize: Callable[..., list[SimplifiedToken]] = text_to_tokens,
 ) -> tuple[list[PredicateSpec], list[str]]:
@@ -75,8 +118,11 @@ def split_predicate_labels(
         spec = predicate_spec(
             label,
             nlp,
-            symmetric=label in symmetric_labels,
-            anticausative=label in anticausative_labels,
+            symmetric=label in flags.symmetric,
+            anticausative=label in flags.anticausative,
+            epistemic=label in flags.epistemic,
+            idiom_prep=flags.idiom_prep.get(label),
+            read_as=flags.read_as.get(label),
             tokenize=tokenize,
         )
         if spec is None:
@@ -122,12 +168,9 @@ class MentionDetector:
         self,
         labels: Iterable[str],
         nlp,
-        symmetric_labels: frozenset[str] = frozenset(),
-        anticausative_labels: frozenset[str] = frozenset(),
+        flags: VerbFlags = VerbFlags(),
     ) -> None:
-        specs, lexical = split_predicate_labels(
-            labels, nlp, symmetric_labels, anticausative_labels
-        )
+        specs, lexical = split_predicate_labels(labels, nlp, flags)
         self.matcher = PredicateMatcher(specs)
         self.lexical_index: dict[tuple[str, ...], str] = {}
         for label in lexical:

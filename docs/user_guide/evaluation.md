@@ -65,7 +65,10 @@ uv run python run/preprocessing/derive_inverse_pairs.py \
   --review-csv data/curated/inverse_pairs.review.csv \
   --ro-csv-path data/derived/properties.ro.csv \
   --symmetric-csv data/curated/symmetric.csv \
-  --anticausative-csv data/curated/anticausative.csv
+  --anticausative-csv data/curated/anticausative.csv \
+  --epistemic-csv data/curated/epistemic.csv \
+  --idiom-prep-csv data/curated/idiom_prep.csv \
+  --read-as-csv data/curated/read_as.csv
 ```
 
 `is_symmetric` is joined from the RO extraction (`extract_properties_ro.py`), which counts
@@ -74,7 +77,13 @@ a property as symmetric when RO declares `owl:SymmetricProperty` or defines it b
 cover. The surface-form rules never pair a symmetric entry. `is_anticausative`
 (`data/curated/anticausative.csv`, on both members of a pair) marks a relation whose verb
 is also intransitive with the changed thing as subject ("levels increased"); the weak
-labeller reads such a mention with that subject in the object role.
+labeller reads such a mention with that subject in the object role. `is_epistemic`
+(`data/curated/epistemic.csv`, also on both members) marks a relation whose verb also
+means "find out"; the weak labeller drops a mention that reads as an inquiry.
+`idiom_prep` (`data/curated/idiom_prep.csv`) names a preposition that makes the verb an
+idiom ("controlling for age"); such a mention is dropped too.
+`read_as_entity_id` (`data/curated/read_as.csv`) records a relation's weak labels under
+another relation; the annotation prompt and scoring still see the source entry.
 
 Pairs come from four rules, recorded per row in `inverse_source`. Only `ro` (a declared
 `owl:inverseOf`) is a fact about the ontology; `has_of`, `passive_by` and `passive_prep`

@@ -101,6 +101,15 @@ what to re-run after an edit: [`data/README.md`](../data/README.md) (with a diag
   `data/curated/anticausative.csv` (`--anticausative-csv`) and is set on both members of
   the pair. Stage (A) reads an intransitive mention of such a verb ("levels increased")
   like an agentless passive (`surface_rule=anticausative`).
+- **Epistemic relations**: `is_epistemic` comes from `data/curated/epistemic.csv`
+  (`--epistemic-csv`), on both members of the pair. Stage (A) drops a mention of such a
+  verb that reads as finding out ("levels were determined", "aimed to determine").
+- **Idiom prepositions**: `idiom_prep` comes from `data/curated/idiom_prep.csv`
+  (`--idiom-prep-csv`), on both members of the pair. Stage (A) drops a mention whose verb
+  takes that preposition ("controlling for age").
+- **Read-as relations**: `read_as_entity_id` comes from `data/curated/read_as.csv`
+  (`--read-as-csv`). Stage (A) records a mention of the relation under the named one
+  (`surface_rule=read_as`).
 - **Canonical member**: the KB carries both members of a pair, so a passive mention would
   otherwise have two equally valid encodings. One member is elected canonical
   (`is_canonical`, `canonical_entity_id`), and orientation moves into the gold's
@@ -117,7 +126,10 @@ uv run python run/preprocessing/derive_inverse_pairs.py \
   --review-csv data/curated/inverse_pairs.review.csv \
   --ro-csv-path data/derived/properties.ro.csv \
   --symmetric-csv data/curated/symmetric.csv \
-  --anticausative-csv data/curated/anticausative.csv
+  --anticausative-csv data/curated/anticausative.csv \
+  --epistemic-csv data/curated/epistemic.csv \
+  --idiom-prep-csv data/curated/idiom_prep.csv \
+  --read-as-csv data/curated/read_as.csv
 ```
 
 ## Gold evaluation (`eval/`)

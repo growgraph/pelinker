@@ -27,7 +27,15 @@ in the text gets **at most one** label:
 - for a relation declared ``anticausative`` (its verb alternates: "A increases B" /
   "B increases"), an active mention with no object of its own and none shared with a
   coordinated verb is read like an agentless passive (rule ``anticausative``): its
-  subject is the thing that changes, which fills the label's object role.
+  subject is the thing that changes, which fills the label's object role;
+- for a relation declared ``epistemic`` (its verb also means "find out": "to determine
+  whether", "levels were determined"), a mention is dropped when it reads that way — a
+  passive, a clausal complement, a first-person subject, or a purpose infinitive (one not
+  governed by a raising verb such as "appears to determine");
+- a relation declared with an ``idiom_prep`` drops a mention whose verb takes that
+  preposition: "controlling for age" adjusts for a variable rather than controlling it;
+- a relation declared ``read_as`` another is labelled as that one (rule ``read_as``):
+  the participle "associated with" is read as the statistical "correlated with".
 
 The embedded span is the verb token, extended to the label's modifier when that modifier
 immediately precedes it ("negatively regulated"). This matches what prediction proposes —
@@ -107,6 +115,11 @@ DIRECTION_FORWARD = "forward"
 DIRECTION_INVERSE = "inverse"
 DIRECTION_SYMMETRIC = "symmetric"
 ANTICAUSATIVE_RULE = "anticausative"
+READ_AS_RULE = "read_as"
+
+# "X appears to determine Y" keeps the relation; "aimed to determine Y" finds Y out.
+RAISING_VERBS = frozenset({"appear", "seem", "tend"})
+_FIRST_PERSON = frozenset({"i", "we"})
 
 
 def is_passive_form(label: str) -> bool:
@@ -129,6 +142,9 @@ class PredicateSpec:
     passive: bool
     symmetric: bool = False
     anticausative: bool = False
+    epistemic: bool = False
+    idiom_prep: str | None = None
+    read_as: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -148,6 +164,9 @@ def predicate_spec(
     *,
     symmetric: bool = False,
     anticausative: bool = False,
+    epistemic: bool = False,
+    idiom_prep: str | None = None,
+    read_as: str | None = None,
     tokenize: Callable[..., list[SimplifiedToken]] = text_to_tokens,
 ) -> PredicateSpec | None:
     """Reduce ``label`` to a verb predicate, or ``None`` when it is not one.
@@ -156,7 +175,10 @@ def predicate_spec(
     ("regulates", "controls") is as likely to be tagged a noun as a verb, and its lemma
     then depends on that guess. ``tokenize`` is the ``(nlp, text)`` tokenizer to use.
     ``anticausative`` declares that the relation's verb is also used intransitively with
-    the changed thing as subject ("levels increased").
+    the changed thing as subject ("levels increased"). ``epistemic`` declares that the
+    verb also means "find out", which is not the relation. ``idiom_prep`` is a preposition
+    that turns the verb into an idiom outside the relation. ``read_as`` names the label a
+    mention of this one is recorded under.
     """
     words = label.split()
     while len(words) > 1 and words[0].lower() in _COPULAS:
@@ -195,6 +217,9 @@ def predicate_spec(
         passive=passive,
         symmetric=symmetric,
         anticausative=anticausative,
+        epistemic=epistemic,
+        idiom_prep=idiom_prep,
+        read_as=read_as,
     )
 
 
@@ -275,6 +300,15 @@ class PredicateMatcher:
             if chosen is None:
                 continue
             spec, same_voice = chosen
+            if spec.epistemic and _reads_as_finding_out(
+                token, kids, by_i, passive=voice == "passive"
+            ):
+                continue
+            if spec.idiom_prep is not None and any(
+                c.dep in _PREP_CHILD_DEPS and c.lemma.lower() == spec.idiom_prep
+                for c in kids
+            ):
+                continue
             if spec.symmetric:
                 direction = DIRECTION_SYMMETRIC
             elif same_voice:
@@ -283,11 +317,11 @@ class PredicateMatcher:
                 direction = DIRECTION_INVERSE
             matches.append(
                 PredicateMatch(
-                    label=spec.label,
+                    label=spec.read_as or spec.label,
                     head=i,
                     start=_span_start(i, spec, by_i),
                     direction=direction,
-                    rule=rule,
+                    rule=READ_AS_RULE if spec.read_as else rule,
                 )
             )
         return matches
@@ -314,6 +348,32 @@ def _has_object(
         if j is not None
         for c in children.get(j, [])
     )
+
+
+def _reads_as_finding_out(
+    token: SimplifiedToken,
+    children: list[SimplifiedToken],
+    by_i: dict[int, SimplifiedToken],
+    *,
+    passive: bool,
+) -> bool:
+    """Whether an epistemic verb means "find out" here rather than the relation.
+
+    Passives ("levels were determined"), clausal complements ("determine whether …",
+    "we determined that …"), first-person subjects and purpose infinitives ("aimed to
+    determine") all report an inquiry. An infinitive under a raising verb ("appears to
+    determine the outcome") keeps the relation.
+    """
+    if passive:
+        return True
+    if any(c.dep == "ccomp" for c in children):
+        return True
+    if any(c.dep == "nsubj" and c.lemma.lower() in _FIRST_PERSON for c in children):
+        return True
+    if any(c.dep == "aux" and c.tag == "TO" for c in children):
+        governor = by_i.get(token.head_i) if token.head_i != token.i else None
+        return governor is None or governor.lemma.lower() not in RAISING_VERBS
+    return False
 
 
 def _choose(

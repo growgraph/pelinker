@@ -6,6 +6,7 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import click
 import pandas as pd
 import pytest
 
@@ -240,7 +241,7 @@ def test_a_curated_sheet_yields_its_entity_ids(tmp_path: Path) -> None:
 
 def test_an_anticausative_relation_flags_both_members_of_its_pair(paired) -> None:
     """The alternation belongs to the relation, so its converse entry carries it too."""
-    out = dip.attach_anticausative(paired, frozenset({"PEL.1"}))
+    out = dip.attach_pair_flag(paired, frozenset({"PEL.1"}), "is_anticausative")
 
     assert out.set_index("entity_id")["is_anticausative"].to_dict() == {
         "PEL.1": True,
@@ -248,4 +249,67 @@ def test_an_anticausative_relation_flags_both_members_of_its_pair(paired) -> Non
         "PEL.3": False,
         "PEL.4": False,
         "PEL.9": False,
+    }
+
+
+@pytest.fixture
+def flagged_kb() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "entity_id": ["PEL.40", "RO.10", "PEL.1", "RO.2", "PEL.5"],
+            "label": [
+                "associated with",
+                "correlated with",
+                "regulates",
+                "regulated by",
+                "causes",
+            ],
+            "inverse_entity_id": [None, None, "RO.2", "PEL.1", None],
+            "is_symmetric": [True, True, False, False, False],
+            "is_canonical": [True, True, True, False, True],
+        }
+    )
+
+
+def test_a_read_as_relation_names_its_target(flagged_kb) -> None:
+    out = dip.attach_read_as(flagged_kb, {"PEL.40": "RO.10"})
+
+    assert out.set_index("entity_id")["read_as_entity_id"].dropna().to_dict() == {
+        "PEL.40": "RO.10"
+    }
+
+
+@pytest.mark.parametrize(
+    "mapping",
+    [
+        {"PEL.40": "RO.99"},  # target not in the KB
+        {"PEL.40": "RO.2"},  # target not canonical
+        {"PEL.1": "PEL.5"},  # source has a converse
+        {"PEL.40": "PEL.5"},  # symmetric read as directional
+    ],
+)
+def test_a_read_as_mapping_whose_direction_would_not_carry_is_refused(
+    flagged_kb, mapping
+) -> None:
+    with pytest.raises(click.ClickException):
+        dip.attach_read_as(flagged_kb, mapping)
+
+
+def test_a_read_as_sheet_yields_its_mapping(tmp_path: Path) -> None:
+    sheet = tmp_path / "read_as.csv"
+    sheet.write_text(
+        "entity_id,label,read_as_entity_id,read_as_label,note\n"
+        "PEL.40,associated with,RO.10,correlated with,\n",
+        encoding="utf-8",
+    )
+
+    assert dip.load_read_as(sheet) == {"PEL.40": "RO.10"}
+
+
+def test_an_idiom_preposition_goes_on_both_members_of_its_pair(paired) -> None:
+    out = dip.attach_idiom_prep(paired, {"PEL.1": "for"})
+
+    assert out.set_index("entity_id")["idiom_prep"].dropna().to_dict() == {
+        "PEL.1": "for",
+        "RO.2": "for",
     }

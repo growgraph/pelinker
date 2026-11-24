@@ -34,6 +34,19 @@ look-alike ("connects").
 intransitively with the changed thing as subject ("levels increased"), which the weak
 labeller reads with that subject in the object role.
 
+**Epistemic relations** are flagged ``is_epistemic`` from ``--epistemic-csv``, also on both
+members: their verb also means "find out" ("levels were determined"), and the weak
+labeller drops a mention that reads that way.
+
+**Idiom prepositions** come from ``--idiom-prep-csv`` (column ``idiom_prep``, on both
+members): the weak labeller drops a mention whose verb takes that preposition
+("controlling for age").
+
+**Read-as relations** get ``read_as_entity_id`` from ``--read-as-csv``: the weak labeller
+records a mention of the relation under the named one ("associated with" → "correlated
+with"). Both must be in the KB, the target canonical, the source without a converse, and
+the two equally symmetric, so the mention's direction carries over unchanged.
+
 Each pair also gets a **canonical member**. This matters for annotation: while the KB
 holds both members, a passive mention has two equally valid encodings — ("regulated by",
 forward) or ("regulates", inverse) — and letting an annotator choose either is exactly the
@@ -44,7 +57,9 @@ smaller entity id so the choice is stable.
 
 Output: ``data/derived/properties.synthesis.2.pairs.csv`` — the KB plus
 ``inverse_entity_id`` / ``inverse_label`` / ``inverse_source`` / ``needs_review`` /
-``is_symmetric`` / ``is_anticausative`` / ``is_canonical`` / ``canonical_entity_id``. This
+``is_symmetric`` / ``is_anticausative`` / ``is_epistemic`` / ``idiom_prep`` /
+``read_as_entity_id`` /
+``is_canonical`` / ``canonical_entity_id``. This
 is the KB the gold
 pipeline consumes; the ``*.inverse.csv`` read here is its *input*, and has none of those
 columns.
@@ -65,7 +80,10 @@ Usage:
         --review-csv data/curated/inverse_pairs.review.csv \
         --ro-csv-path data/derived/properties.ro.csv \
         --symmetric-csv data/curated/symmetric.csv \
-        --anticausative-csv data/curated/anticausative.csv
+        --anticausative-csv data/curated/anticausative.csv \
+        --epistemic-csv data/curated/epistemic.csv \
+        --idiom-prep-csv data/curated/idiom_prep.csv \
+        --read-as-csv data/curated/read_as.csv
 """
 
 from __future__ import annotations
@@ -135,17 +153,70 @@ def load_curated_ids(path: str | Path) -> frozenset[str]:
     return frozenset(e.strip() for e in sheet["entity_id"] if e.strip())
 
 
-def attach_anticausative(paired: pd.DataFrame, curated: frozenset[str]) -> pd.DataFrame:
-    """Flag ``is_anticausative`` on each curated relation and on its converse entry.
+def attach_pair_flag(
+    paired: pd.DataFrame, curated: frozenset[str], column: str
+) -> pd.DataFrame:
+    """Set boolean ``column`` on each curated relation and on its converse entry.
 
-    A relation is anticausative when its verb alternates and the intransitive subject is
-    the thing that changes ("A increases B" / "B increases"); the weak labeller then reads
-    such a mention with its subject in the object role.
+    The flags describe the relation's verb (``is_anticausative``, ``is_epistemic``), and
+    both members of a pair are mentions of the same verb.
     """
     work = paired.copy()
     ids = work["entity_id"].astype(str)
     inverse = work["inverse_entity_id"].astype("string").fillna("")
-    work["is_anticausative"] = ids.isin(curated) | inverse.isin(curated)
+    work[column] = ids.isin(curated) | inverse.isin(curated)
+    return work
+
+
+def load_idiom_preps(path: str | Path) -> dict[str, str]:
+    """``entity_id`` → ``prep`` from a curated sheet."""
+    sheet = pd.read_csv(path, dtype=str).fillna("")
+    missing = {"entity_id", "prep"} - set(sheet.columns)
+    if missing:
+        raise click.ClickException(f"{path}: needs columns {sorted(missing)}")
+    pairs = zip(sheet["entity_id"], sheet["prep"], strict=True)
+    return {eid.strip(): prep.strip().lower() for eid, prep in pairs if eid.strip()}
+
+
+def attach_idiom_prep(paired: pd.DataFrame, preps: dict[str, str]) -> pd.DataFrame:
+    """Set ``idiom_prep`` on each curated relation and on its converse entry."""
+    work = paired.copy()
+    ids = work["entity_id"].astype(str)
+    inverse = work["inverse_entity_id"].astype("string").fillna("")
+    work["idiom_prep"] = ids.map(preps).fillna(inverse.map(preps))
+    return work
+
+
+def load_read_as(path: str | Path) -> dict[str, str]:
+    """``entity_id`` → ``read_as_entity_id`` from a curated sheet."""
+    sheet = pd.read_csv(path, dtype=str).fillna("")
+    missing = {"entity_id", "read_as_entity_id"} - set(sheet.columns)
+    if missing:
+        raise click.ClickException(f"{path}: needs columns {sorted(missing)}")
+    pairs = zip(sheet["entity_id"], sheet["read_as_entity_id"], strict=True)
+    return {src.strip(): dst.strip() for src, dst in pairs if src.strip()}
+
+
+def attach_read_as(paired: pd.DataFrame, read_as: dict[str, str]) -> pd.DataFrame:
+    """Set ``read_as_entity_id``, refusing a mapping whose direction would not carry over."""
+    work = paired.copy()
+    by_id = work.set_index(work["entity_id"].astype(str))
+    for source, target in read_as.items():
+        for eid in (source, target):
+            if eid not in by_id.index:
+                raise click.ClickException(f"read-as: {eid} is not in the KB")
+        if not bool(by_id.at[target, "is_canonical"]):
+            raise click.ClickException(f"read-as: target {target} is not canonical")
+        if pd.notna(by_id.at[source, "inverse_entity_id"]):
+            raise click.ClickException(f"read-as: source {source} has a converse")
+        if bool(by_id.at[source, "is_symmetric"]) != bool(
+            by_id.at[target, "is_symmetric"]
+        ):
+            raise click.ClickException(
+                f"read-as: {source} and {target} differ in symmetry, so a mention's "
+                "direction would not carry over"
+            )
+    work["read_as_entity_id"] = work["entity_id"].astype(str).map(read_as)
     return work
 
 
@@ -386,6 +457,24 @@ def pending_review_sheet(paired: pd.DataFrame) -> pd.DataFrame:
         "intransitive subject ('levels increased'). Optional."
     ),
 )
+@click.option(
+    "--epistemic-csv",
+    default="data/curated/epistemic.csv",
+    show_default=True,
+    help="Curated ids of relations whose verb also means 'find out'. Optional.",
+)
+@click.option(
+    "--idiom-prep-csv",
+    default="data/curated/idiom_prep.csv",
+    show_default=True,
+    help="Curated entity_id → a preposition that makes the verb an idiom. Optional.",
+)
+@click.option(
+    "--read-as-csv",
+    default="data/curated/read_as.csv",
+    show_default=True,
+    help="Curated entity_id → read_as_entity_id for weak labels. Optional.",
+)
 @click.option("--nlp-model", default="en_core_web_lg", show_default=True)
 def main(
     kb_csv_path: str,
@@ -394,6 +483,9 @@ def main(
     ro_csv_path: str,
     symmetric_csv: str,
     anticausative_csv: str,
+    epistemic_csv: str,
+    idiom_prep_csv: str,
+    read_as_csv: str,
     nlp_model: str,
 ) -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -410,13 +502,29 @@ def main(
             f"{sym_path}: ids not in the KB: {', '.join(sorted(unknown))}"
         )
     kb = attach_symmetry(kb, ro, curated)
-    anti_path = Path(anticausative_csv).expanduser()
-    anticausative = load_curated_ids(anti_path) if anti_path.exists() else frozenset()
-    unknown = anticausative - set(kb["entity_id"].astype(str))
+    known = set(kb["entity_id"].astype(str))
+    flagged: dict[str, frozenset[str]] = {}
+    for column, sheet in (
+        ("is_anticausative", anticausative_csv),
+        ("is_epistemic", epistemic_csv),
+    ):
+        path = Path(sheet).expanduser()
+        ids = load_curated_ids(path) if path.exists() else frozenset()
+        unknown = ids - known
+        if unknown:
+            raise click.ClickException(
+                f"{path}: ids not in the KB: {', '.join(sorted(unknown))}"
+            )
+        flagged[column] = ids
+    idiom_path = Path(idiom_prep_csv).expanduser()
+    idiom_preps = load_idiom_preps(idiom_path) if idiom_path.exists() else {}
+    unknown = set(idiom_preps) - known
     if unknown:
         raise click.ClickException(
-            f"{anti_path}: ids not in the KB: {', '.join(sorted(unknown))}"
+            f"{idiom_path}: ids not in the KB: {', '.join(sorted(unknown))}"
         )
+    read_as_path = Path(read_as_csv).expanduser()
+    read_as = load_read_as(read_as_path) if read_as_path.exists() else {}
     nlp = spacy.load(nlp_model, exclude=["parser", "ner"])
 
     paired = derive_pairs(kb, nlp)
@@ -431,8 +539,11 @@ def main(
             "No review sheet at %s — every derived pair stays unreviewed", review_path
         )
 
-    # After the review: the flag follows the pairs the curator kept.
-    paired = attach_anticausative(paired, anticausative)
+    # After the review: the flags follow the pairs the curator kept.
+    for column, ids in flagged.items():
+        paired = attach_pair_flag(paired, ids, column)
+    paired = attach_idiom_prep(paired, idiom_preps)
+    paired = attach_read_as(paired, read_as)
 
     pending = pending_review_sheet(paired)
     pending_path = Path(output_path).with_suffix(".pending_review.csv")
@@ -455,6 +566,9 @@ def main(
     logger.info("Needing review: %d", int(paired["needs_review"].sum()))
     logger.info("Symmetric: %d", int(paired["is_symmetric"].sum()))
     logger.info("Anticausative: %d", int(paired["is_anticausative"].sum()))
+    logger.info("Epistemic: %d", int(paired["is_epistemic"].sum()))
+    logger.info("Idiom preposition: %d", int(paired["idiom_prep"].notna().sum()))
+    logger.info("Read as another: %d", int(paired["read_as_entity_id"].notna().sum()))
     logger.info(
         "Canonical labels offered to annotation: %d of %d",
         int(paired["is_canonical"].sum()),
@@ -471,6 +585,9 @@ def main(
         "needs_review",
         "is_symmetric",
         "is_anticausative",
+        "is_epistemic",
+        "idiom_prep",
+        "read_as_entity_id",
         "is_canonical",
         "canonical_entity_id",
         "example",

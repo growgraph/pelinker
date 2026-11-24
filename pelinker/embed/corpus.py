@@ -26,7 +26,7 @@ from pelinker.core.config import (
 from pelinker.data.tables import iter_pmid_text_table_chunks
 from pelinker.core.paths import expand_config_path
 from pelinker.text.embed import extract_and_embed_mentions
-from pelinker.text.mentions import kb_flagged_labels
+from pelinker.text.mentions import VerbFlags
 from pelinker.text.models import load_models
 from pelinker.core.onto import WordGrouping
 from pelinker.text.models import str2layers
@@ -82,10 +82,9 @@ def _embed_corpus_single_source(
 
     df_kb = pd.read_csv(training.kb_csv_path)
     entities = df_kb["label"].tolist()
-    # Symmetric relations are never given an inverse direction, and anticausative ones
-    # read an intransitive use the other way; the pairs KB carries both flags.
-    symmetric_labels = kb_flagged_labels(df_kb, "is_symmetric")
-    anticausative_labels = kb_flagged_labels(df_kb, "is_anticausative")
+    # The pairs KB declares how each relation's verb is read (symmetric, anticausative,
+    # epistemic, read-as); see pelinker.text.predicates.
+    verb_flags = VerbFlags.from_kb(df_kb)
 
     logger.info("Loaded %s entities", df_kb.shape[0])
     logger.info("Layers are set to %s", layers)
@@ -239,8 +238,7 @@ def _embed_corpus_single_source(
                         random_seed=training.negative_seed,
                         negative_random_state=negative_sampler,
                         on_encoder_batch=on_encoder_batch,
-                        symmetric_labels=symmetric_labels,
-                        anticausative_labels=anticausative_labels,
+                        verb_flags=verb_flags,
                     )
 
                 if rows_data:

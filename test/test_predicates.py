@@ -305,3 +305,90 @@ def test_an_intransitive_change_verb_reads_as_its_theme(
     nlp, change_matcher, text: str, expected
 ) -> None:
     assert _matches(nlp, change_matcher, text) == expected
+
+
+@pytest.fixture(scope="module")
+def sense_matcher(nlp) -> PredicateMatcher:
+    """`determines` also means "find out"; `associated with` is read as a correlation."""
+    specs = [
+        predicate_spec("determines", nlp, epistemic=True),
+        predicate_spec("determined by", nlp, epistemic=True),
+        predicate_spec(
+            "associated with", nlp, symmetric=True, read_as="correlated with"
+        ),
+        predicate_spec("associates", nlp, symmetric=True),
+        predicate_spec("controls", nlp, idiom_prep="for"),
+        predicate_spec("controlled by", nlp, idiom_prep="for"),
+    ]
+    assert all(s is not None for s in specs)
+    return PredicateMatcher([s for s in specs if s is not None])
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Plasma cholesterol levels were determined at 0, 2, and 4 wk.",
+        "Avidity was determined by an enzyme-linked immunosorbent assay.",
+        "We aimed to determine the virulence factor profile of the isolates.",
+        "The objective was to determine whether surgery decreased the re-excision rate.",
+        "In patients after the operation, we determined risk factors for late failure.",
+    ],
+)
+def test_an_epistemic_verb_that_reports_an_inquiry_is_dropped(
+    nlp, sense_matcher, text: str
+) -> None:
+    assert _matches(nlp, sense_matcher, text) == []
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (
+            "P values determine statistical significance of data.",
+            [("determine", "determines", "forward", "active")],
+        ),
+        (
+            "The first contact appears to determine the subsequent clinical outcome.",
+            [("determine", "determines", "forward", "active")],
+        ),
+    ],
+)
+def test_an_epistemic_verb_used_causally_is_kept(
+    nlp, sense_matcher, text: str, expected
+) -> None:
+    assert _matches(nlp, sense_matcher, text) == expected
+
+
+def test_a_read_as_relation_is_recorded_under_its_target(nlp, sense_matcher) -> None:
+    text = "Work-related stress is associated with mental problems."
+    assert _matches(nlp, sense_matcher, text) == [
+        ("associated", "correlated with", "symmetric", "read_as")
+    ]
+
+
+def test_the_active_form_keeps_the_physical_relation(nlp, sense_matcher) -> None:
+    text = "These proteins associate with the membrane."
+    assert _matches(nlp, sense_matcher, text) == [
+        ("associate", "associates", "symmetric", "active")
+    ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Effects remained when controlling for age, gender and diagnosis.",
+        "Survival was compared while controlling for potential explanatory variables.",
+        "The analysis was controlled for baseline severity.",
+    ],
+)
+def test_a_verb_with_its_idiom_preposition_is_dropped(
+    nlp, sense_matcher, text: str
+) -> None:
+    assert _matches(nlp, sense_matcher, text) == []
+
+
+def test_the_verb_without_its_idiom_preposition_is_kept(nlp, sense_matcher) -> None:
+    text = "Cytolytic T cells control virus infections."
+    assert _matches(nlp, sense_matcher, text) == [
+        ("control", "controls", "forward", "active")
+    ]

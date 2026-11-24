@@ -32,6 +32,7 @@ from pelinker.text.chunking import (
 from pelinker.text.models import normalize_layers_spec
 from pelinker.text.mentions import (
     LEXICAL_RULE,
+    VerbFlags,
     keep_one_per_site,
 )
 from pelinker.text.mentions import split_predicate_labels as _split_predicate_labels
@@ -449,17 +450,10 @@ def _mention_row_dict(
 def split_predicate_labels(
     entities: list[str],
     nlp,
-    symmetric_labels: frozenset[str] = frozenset(),
-    anticausative_labels: frozenset[str] = frozenset(),
+    flags: VerbFlags = VerbFlags(),
 ) -> tuple[list[PredicateSpec], list[str]]:
     """Verb-predicate labels (matched from the parse) and the rest (matched lexically)."""
-    return _split_predicate_labels(
-        entities,
-        nlp,
-        symmetric_labels,
-        anticausative_labels,
-        tokenize=text_to_tokens,
-    )
+    return _split_predicate_labels(entities, nlp, flags, tokenize=text_to_tokens)
 
 
 def one_label_per_span(rows: list[dict]) -> list[dict]:
@@ -546,8 +540,7 @@ def extract_and_embed_mentions(
     random_seed: int | None = None,
     negative_random_state: np.random.RandomState | None = None,
     on_encoder_batch: Callable[[int, int, int], None] | None = None,
-    symmetric_labels: frozenset[str] = frozenset(),
-    anticausative_labels: frozenset[str] = frozenset(),
+    verb_flags: VerbFlags = VerbFlags(),
 ) -> List[dict]:
     """
     Modified to return list of dicts instead of DataFrame for better memory management
@@ -557,9 +550,9 @@ def extract_and_embed_mentions(
     (:mod:`pelinker.text.predicates`): each verb mention gets at most one label, chosen
     by voice, with ``direction`` and ``surface_rule`` recorded on the row. Other labels
     are matched lexically on lemma windows (``surface_rule="lexical"``). Either way a
-    mention site keeps one label (:func:`one_label_per_span`). ``symmetric_labels`` are
-    never given an inverse direction; an intransitive use of an ``anticausative_labels``
-    verb ("levels increased") is read with its subject in the object role.
+    mention site keeps one label (:func:`one_label_per_span`). ``verb_flags`` carries the
+    pairs KB's declarations (symmetric, anticausative, epistemic, read-as); see
+    :mod:`pelinker.text.predicates`.
 
     Negative rows are sampled with :class:`numpy.random.RandomState`. Pass
     ``negative_random_state`` to reuse one RNG across several calls (e.g. successive
@@ -589,7 +582,7 @@ def extract_and_embed_mentions(
     ]
 
     predicate_specs, lexical_entities = split_predicate_labels(
-        entities, nlp, symmetric_labels, anticausative_labels
+        entities, nlp, verb_flags
     )
     matcher = PredicateMatcher(predicate_specs)
 

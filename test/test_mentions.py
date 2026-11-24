@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from pelinker.text.mentions import LEXICAL_RULE, MentionDetector, keep_one_per_site
+from pelinker.text.mentions import (
+    LEXICAL_RULE,
+    MentionDetector,
+    VerbFlags,
+    keep_one_per_site,
+)
 from pelinker.text.tokenize import text_to_tokens
 
 LABELS = [
@@ -20,7 +25,9 @@ LABELS = [
 
 @pytest.fixture(scope="module")
 def detector(nlp) -> MentionDetector:
-    return MentionDetector(LABELS, nlp, frozenset({"interacts with"}))
+    return MentionDetector(
+        LABELS, nlp, VerbFlags(symmetric=frozenset({"interacts with"}))
+    )
 
 
 def _detect(nlp, detector, text: str) -> list[tuple[str, str, str | None, str]]:

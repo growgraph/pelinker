@@ -39,6 +39,9 @@ flowchart TD
         REVIEW["curated/inverse_pairs.review.csv<br/>accept / reject per derived pair"]
         SYMM["curated/symmetric.csv<br/>symmetric ids RO does not flag"]
         ANTI["curated/anticausative.csv<br/>relations whose verb alternates"]
+        EPI["curated/epistemic.csv<br/>verbs that also mean 'find out'"]
+        IDIOM["curated/idiom_prep.csv<br/>preposition that makes the verb an idiom"]
+        READAS["curated/read_as.csv<br/>weak label recorded under another"]
     end
 
     SYN <-.->|"kept in lockstep"| INV
@@ -48,6 +51,9 @@ flowchart TD
     REVIEW -->|"--review-csv"| DERIVE
     SYMM -->|"--symmetric-csv"| DERIVE
     ANTI -->|"--anticausative-csv"| DERIVE
+    EPI -->|"--epistemic-csv"| DERIVE
+    IDIOM -->|"--idiom-prep-csv"| DERIVE
+    READAS -->|"--read-as-csv"| DERIVE
     RO_CSV -->|"--ro-csv-path<br/>(is_symmetric)"| DERIVE
 
     DERIVE --> PAIRS[["derived/properties.synthesis.2.pairs.csv<br/>GENERATED — do not edit"]]
@@ -78,8 +84,11 @@ flowchart TD
 | `curated/inverse_pairs.review.csv` | **curated** | Verdicts on converse pairs found by surface rules: `accept` keeps the pair; `reject` unlinks it, so each member becomes its own canonical form. Keyed on the unordered id pair. Rows with no verdict count as unreviewed. |
 | `curated/symmetric.csv` | **curated** | Extra symmetric ids for entries RO does not flag (GeneWays and PEL verbs). Added to RO's flags. The derivation refuses an id that is not in the KB. |
 | `curated/anticausative.csv` | **curated** | Relations whose verb is also used intransitively with the changed thing as subject ("A increases B" / "B increases"). The flag goes on both members of the pair; the weak labeller reads such an intransitive mention with its subject in the object role. The derivation refuses an id that is not in the KB. |
+| `curated/epistemic.csv` | **curated** | Relations whose verb also means "find out" ("levels were determined", "to determine whether"). The flag goes on both members of the pair; the weak labeller drops a mention that reads as an inquiry (a passive, a clausal complement, a first-person subject, a purpose infinitive). The derivation refuses an id that is not in the KB. |
+| `curated/idiom_prep.csv` | **curated** | `entity_id,label,prep`: a preposition that turns the relation's verb into an idiom outside the relation ("controlling for age"). Set on both members of the pair; the weak labeller drops a mention whose verb takes it. The derivation refuses an id that is not in the KB. |
+| `curated/read_as.csv` | **curated** | `entity_id` → `read_as_entity_id`: the weak labeller records a mention of the first relation under the second ("associated with" → "correlated with"). The derivation refuses a target that is unknown or not canonical, a source with a converse, and a pair that differ in symmetry. |
 | `curated/equivalences.csv` | **curated**, scoring only | Identities the KB implies but does not declare (`tier=kb_implied`), such as a converse minted for a verb later marked symmetric. Read by the scoring reference (`pelinker/eval/reference.py`) and the review sheet's agreement; never by the derivation or the fit, so it cannot change training labels. |
-| `derived/properties.synthesis.2.pairs.csv` | **generated** (`derive_inverse_pairs.py`) | The KB every consumer reads. Adds `inverse_entity_id`, `inverse_label`, `inverse_source`, `needs_review`, `is_symmetric`, `is_anticausative`, `is_canonical`, `canonical_entity_id`. |
+| `derived/properties.synthesis.2.pairs.csv` | **generated** (`derive_inverse_pairs.py`) | The KB every consumer reads. Adds `inverse_entity_id`, `inverse_label`, `inverse_source`, `needs_review`, `is_symmetric`, `is_anticausative`, `is_epistemic`, `idiom_prep`, `read_as_entity_id`, `is_canonical`, `canonical_entity_id`. |
 | `derived/properties.synthesis.2.pairs.pending_review.csv` | generated | Pairs still awaiting a verdict. Deleted automatically once none are left. |
 | `derived/properties.synthesis.{0,1}.csv`, `*.diverse.csv`, `selected_verbial_props_0.csv` | legacy / derived variants | Older vocabulary versions and entity subsets. Not read by the gold pipeline. |
 | `ground_truth/`, `test/` | fixtures | Test and sample data. |
@@ -138,6 +147,19 @@ is needed for it.
 `curated/anticausative.csv` when the intransitive subject of its verb is the thing that
 changes ("levels increased"), not a causer with the object left out. Then run the
 derivation and re-embed: the weak labels of such mentions change direction.
+
+**Mark a relation epistemic.** Add `entity_id,label,note` to `curated/epistemic.csv` when
+its verb is also used for finding something out. Then run the derivation and re-embed:
+those mentions leave the weak labels.
+
+**Mark an idiom preposition.** Add `entity_id,label,prep,note` to
+`curated/idiom_prep.csv` when the verb with that preposition means something else
+("control for" = adjust for). Then run the derivation and re-embed.
+
+**Record a relation under another.** Add a row to `curated/read_as.csv` when the weak
+labeller's reading of a label belongs to another relation in most of the corpus. Then run
+the derivation and re-embed. The source keeps its own entry in the KB, so the annotation
+prompt and the scoring are unchanged.
 
 **Regenerate RO flags after updating `raw/ro.owl`.** `rdflib` is in the `preprocess`
 extra:
