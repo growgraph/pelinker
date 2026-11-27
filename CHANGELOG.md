@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `run/loop.embed.kb.corpus.sh --encoder-batch-size N` (default 100).
 - Weak labels get three sense rules, declared in curated data and carried by the pairs KB.
   `data/curated/epistemic.csv` (`is_epistemic`) drops a mention of a verb that also means
   "find out" when it reads that way (passive, clausal complement, first-person subject,
@@ -145,6 +146,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Stage-A embedding on GPU routes spaCy's CuPy allocations through torch's memory pool,
+  so the parse no longer runs out of memory beside the encoder's cache on a shared GPU.
 - Stage-(A) weak labels read an intransitive change verb ("levels increased") as
   `forward`. Relations listed in the new `data/curated/anticausative.csv` (pairs KB
   column `is_anticausative`) now read such a mention like an agentless passive

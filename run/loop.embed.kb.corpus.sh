@@ -9,7 +9,8 @@
 # Usage:
 #   ./run/loop.embed.kb.corpus.sh --input-text-table-path PATH --output-parquet-path DIR \
 #       --kb-csv-path data/derived/properties.synthesis.2.pairs.csv \
-#       [--models "pubmedbert scibert"] [--layers "1 2"] [--max-input-buffers N] [--no-gpu]
+#       [--models "pubmedbert scibert"] [--layers "1 2"] [--max-input-buffers N]
+#       [--encoder-batch-size N] [--no-gpu]
 
 set -euo pipefail
 
@@ -21,11 +22,13 @@ INPUT_TEXT_TABLE_PATH=""
 OUTPUT_PARQUET_PREFIX=""
 KB_CSV_PATH=""
 MAX_INPUT_BUFFERS=""
+ENCODER_BATCH_SIZE=100
 USE_GPU=1
 
 usage() {
     echo "Usage: $0 --input-text-table-path PATH --output-parquet-path DIR --kb-csv-path PATH"
-    echo "          [--models \"m1 m2\"] [--layers \"1 2\"] [--max-input-buffers N] [--no-gpu]"
+    echo "          [--models \"m1 m2\"] [--layers \"1 2\"] [--max-input-buffers N]"
+    echo "          [--encoder-batch-size N] [--no-gpu]"
 }
 
 while [[ $# -gt 0 ]]; do
@@ -52,6 +55,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --max-input-buffers)
             MAX_INPUT_BUFFERS="$2"
+            shift 2
+            ;;
+        --encoder-batch-size)
+            ENCODER_BATCH_SIZE="$2"
             shift 2
             ;;
         --no-gpu)
@@ -113,7 +120,7 @@ for model in "${mtypes[@]}"; do
                --model-type "$model" \
                --nlp-model en_core_web_lg \
                --layers-spec "$layer" \
-               --encoder-batch-size 100 \
+               --encoder-batch-size "$ENCODER_BATCH_SIZE" \
                --input-buffer-rows 2000 \
                --negatives-per-positive 1.0 \
                --negative-seed 13 \

@@ -199,6 +199,7 @@ Embeds a knowledge base corpus using the same pipeline as **stage (A)** of `peli
 - **`loop.embed.kb.corpus.sh`**: loops over the same default **`model_type` × `layers_spec`** grid and runs **`embed_kb_corpus.py`** only (Parquet per combo). Run it with `bash`. It **refuses to overwrite**: if any target `res_<model>_<layer>.parquet` exists, it stops before embedding anything, so an earlier grid (for example the "before" arm of a weak-label change) is never replaced. Write each grid to a new `--output-parquet-path` directory. Optional flags:
   - `--models "pubmedbert scibert"` and `--layers "1 2"` narrow the grid;
   - `--max-input-buffers N` caps the input for a smoke run;
+  - `--encoder-batch-size N` (default 100) lowers encoder memory on a shared GPU;
   - `--no-gpu` runs on CPU.
 
   It warns when `--kb-csv-path` has no `is_symmetric` column (pass the pairs KB). Check a smoke parquet with `analysis/weak_label_check.py` before launching the full grid.

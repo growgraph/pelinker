@@ -10,6 +10,7 @@ import pandas as pd
 import spacy
 import torch
 from rich.console import Console
+from thinc.api import set_gpu_allocator
 from rich.progress import (
     BarColumn,
     Progress,
@@ -74,6 +75,9 @@ def _embed_corpus_single_source(
     tokenizer, model = load_models(source.model_type, sentence=False)
     if use_gpu:
         model.to("cuda")
+        # One memory pool for the encoder and the parser: CuPy's own pool cannot reuse
+        # what torch has cached, so the parse runs out of memory on a shared GPU.
+        set_gpu_allocator("pytorch")
         spacy.require_gpu()
 
     # Entities are never read; NER is a large share of spaCy time.
