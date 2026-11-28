@@ -51,25 +51,28 @@ def text_to_tokens_embeddings(
     tokenizer,
     model,
     *,
+    layers: list[int],
     keep_hidden_states_on_device: bool = False,
 ):
     """Run the transformer encoder and return hidden states plus character spans per token.
 
     Encodes ``texts`` without special tokens, pads to a batch, runs ``model`` with
     ``output_hidden_states=True``, and zeroes padded positions using the attention mask.
-    By default hidden states are moved to CPU; set ``keep_hidden_states_on_device=True``
+    Only the hidden states named by ``layers`` are kept, so the others never leave the
+    device. By default they are moved to CPU; set ``keep_hidden_states_on_device=True``
     to keep them on the model device (lower host RAM, higher GPU memory use).
 
     Args:
         texts: Batch of strings to encode (one chunk per row after batching).
         tokenizer: A Hugging Face ``PreTrainedTokenizer`` compatible with ``model``.
         model: A Hugging Face ``PreTrainedModel`` with ``output_hidden_states`` support.
+        layers: Negative indices into the model's ``hidden_states`` (see
+            :func:`~pelinker.text.models.normalize_layers_spec`), kept in this order.
         keep_hidden_states_on_device: If False (default), stack hidden states on CPU.
 
     Returns:
         Tuple ``(hidden_states, token_char_spans)``. ``hidden_states`` has shape
-        ``(n_layers_including_emb, batch, seq_len, hidden_size)`` (stacked model
-        ``hidden_states``). ``token_char_spans`` is one list per batch row; each row
+        ``(len(layers), batch, seq_len, hidden_size)``. ``token_char_spans`` is one list per batch row; each row
         lists ``(start, end)`` character intervals for each non-empty token (empty
         span pairs from ``offset_mapping`` are dropped).
     """
@@ -97,7 +100,7 @@ def text_to_tokens_embeddings(
     with torch.inference_mode():
         outputs = model(output_hidden_states=True, **inputs)
         # n_layers x n_batch x n_len x n_emb
-        states = [x.detach() for x in outputs.hidden_states]
+        states = [outputs.hidden_states[i].detach() for i in layers]
         if keep_hidden_states_on_device:
             tt = torch.stack(states)
         else:
@@ -138,16 +141,15 @@ def extract_ordered_mention_tensors(
     return tt_list
 
 
-def tt_aggregate_normalize(tt: torch.Tensor, ls):
+def tt_aggregate_normalize(tt: torch.Tensor):
     """
 
-    :param tt: incoming dims: n_layers x nb x n_tokens x n_emb
-    :param ls:
+    :param tt: incoming dims: n_layers x nb x n_tokens x n_emb (the selected layers)
     :return: nb x n_emb
     """
 
     # average over layers
-    tt_norm = tt[ls].mean(0)
+    tt_norm = tt.mean(0)
 
     n = tt_norm.norm(dim=-1)
     n[n == 0] = 1
@@ -160,11 +162,11 @@ def tt_aggregate_normalize(tt: torch.Tensor, ls):
     return tt_norm
 
 
-def tt_normalize(cm: ChunkMapper, layers) -> list[list[torch.Tensor]]:
-    """Average selected layers, then average token vectors per word span to form word vectors.
+def tt_normalize(cm: ChunkMapper) -> list[list[torch.Tensor]]:
+    """Average the layers, then average token vectors per word span to form word vectors.
 
-    Indexes ``cm.tensor`` with ``layers`` (layer indices on the first dimension),
-    averages across those layers and batch/time to get per-token embeddings, then for
+    Averages ``cm.tensor`` (the selected layers only) across its first dimension to get
+    per-token embeddings, then for
     each chunk takes contiguous token ranges from ``cm.token_word_spans_list`` and
     averages those token vectors (mean pooling) to produce one vector per word span.
 
@@ -172,14 +174,11 @@ def tt_normalize(cm: ChunkMapper, layers) -> list[list[torch.Tensor]]:
         cm: Chunk mapper with ``token_word_spans_list`` set by
             :meth:`~pelinker.core.onto.ChunkMapper.set_token_word_spans` /
             :meth:`~pelinker.core.onto.ChunkMapper.set_mapping_table`.
-        layers: Layer indices (typically negative indices into ``hidden_states``, e.g.
-            ``[-1]`` or ``[-2, -1]``).
-
     Returns:
         Outer list is per chunk; inner list is one ``torch.Tensor`` (embedding) per
         word span in that chunk, in order.
     """
-    tt_norm = cm.tensor[layers].mean(0)
+    tt_norm = cm.tensor.mean(0)
     tt_r = []
     for js, (ix_tokens, tt_sent) in enumerate(zip(cm.token_word_spans_list, tt_norm)):
         tt_words_list = []
@@ -194,7 +193,6 @@ def tt_normalize(cm: ChunkMapper, layers) -> list[list[torch.Tensor]]:
 def render_elementary_tensor_table(
     chunk_mapper: ChunkMapper,
     text_word_spans: list[list[tuple[int, int]]],
-    layers: list[int],
 ) -> None:
     """Map spaCy word spans to tokenizer tokens and fill ``chunk_mapper.tt_expressions``.
 
@@ -207,7 +205,6 @@ def render_elementary_tensor_table(
         chunk_mapper: Mapper with encoder hidden states already in ``tensor``.
         text_word_spans: For each chunk, a list of ``(char_start, char_end)`` spans
             (inclusive/exclusive conventions must match tokenizer offset mapping).
-        layers: Layer indices forwarded to :func:`tt_normalize`.
 
     Returns:
         None; mutates ``chunk_mapper``.
@@ -216,7 +213,7 @@ def render_elementary_tensor_table(
     chunk_mapper.set_token_word_spans(text_word_spans)
     chunk_mapper.set_mapping_table()
 
-    ll_tt = tt_normalize(chunk_mapper, layers)
+    ll_tt = tt_normalize(chunk_mapper)
     chunk_mapper.tt_expressions = [
         torch.stack([t for t in sl]) if sl else torch.tensor([]) for sl in ll_tt
     ]
@@ -284,16 +281,17 @@ def texts_to_vrep(
             split_text_into_batches(s, max_length=max_length) for s in texts
         ]
 
+    # hidden_states = the embedding output + one per transformer layer
+    layers = normalize_layers_spec(
+        layers_spec,
+        n_hidden_states=model.config.num_hidden_layers + 1,
+    )
     chunk_mapper: ChunkMapper = process_text(
         batched_texts,
         tokenizer,
         model,
+        layers=layers,
         keep_hidden_states_on_device=keep_hidden_states_on_device,
-    )
-
-    layers = normalize_layers_spec(
-        layers_spec,
-        n_hidden_states=chunk_mapper.tensor.shape[0],
     )
 
     # spaCy once per encoder chunk (reused for every word_modes pass)
@@ -322,7 +320,7 @@ def texts_to_vrep(
             [(e.a, e.b) for e in batch] for batch in expression_lists_per_chunk
         ]
 
-        render_elementary_tensor_table(chunk_mapper, word_spans, layers)
+        render_elementary_tensor_table(chunk_mapper, word_spans)
 
         # adjust expressions (drops windows with no tokenizer alignment)
         filtered_expression_lists_per_chunk: list[list[Expression]] = []
@@ -394,7 +392,7 @@ def embed_texts(
     )
 
     # Extract text-level embeddings using the new method
-    text_embeddings = report.get_text_embeddings(layers)
+    text_embeddings = report.get_text_embeddings()
 
     return text_embeddings
 
@@ -700,26 +698,37 @@ def extract_and_embed_mentions(
                         if mention_key in pos_keys:
                             continue
                         if mention_key not in negative_candidates:
-                            negative_candidates[mention_key] = _mention_row_dict(
-                                pmid=batch_pmids[itext],
-                                entity=negative_label,
-                                mention=mention,
-                                a=expression.a,
-                                b=expression.b,
-                                a_abs=offset + expression.a,
-                                b_abs=offset + expression.b,
-                                itext=expression.itext,
-                                ichunk=expression.ichunk,
-                                embed_list=embedding.numpy().tolist(),
+                            negative_candidates[mention_key] = (
+                                expression,
+                                offset,
+                                mention,
+                                embedding,
                             )
 
                 if not negative_candidates:
                     continue
 
+                # Rows are built only for the sampled candidates: converting every
+                # window's embedding to a list dominates the batch otherwise.
                 candidate_values = list(negative_candidates.values())
                 n_pool = len(candidate_values)
                 idx = _sample_row_indices(negative_sampler, n_pool, n_negatives)
-                rows.extend(candidate_values[i] for i in idx)
+                for i in idx:
+                    expression, offset, mention, embedding = candidate_values[i]
+                    rows.append(
+                        _mention_row_dict(
+                            pmid=batch_pmids[itext],
+                            entity=negative_label,
+                            mention=mention,
+                            a=expression.a,
+                            b=expression.b,
+                            a_abs=offset + expression.a,
+                            b_abs=offset + expression.b,
+                            itext=expression.itext,
+                            ichunk=expression.ichunk,
+                            embed_list=embedding.numpy().tolist(),
+                        )
+                    )
 
         if on_encoder_batch is not None:
             on_encoder_batch(ibatch, n_batches, len(rows))
@@ -732,6 +741,7 @@ def process_text(
     tokenizer,
     model,
     *,
+    layers: list[int],
     keep_hidden_states_on_device: bool = False,
 ) -> ChunkMapper:
     """Encode all text chunks in one forward pass and build a :class:`~pelinker.core.onto.ChunkMapper`.
@@ -745,6 +755,8 @@ def process_text(
         batched_texts: ``batched_texts[i]`` is the list of chunk strings for document ``i``.
         tokenizer: Hugging Face tokenizer for ``model``.
         model: Hugging Face model used with hidden states.
+        layers: Negative ``hidden_states`` indices to keep (see
+            :func:`text_to_tokens_embeddings`).
         keep_hidden_states_on_device: If True, leave activations on the model device
             (see :func:`text_to_tokens_embeddings`).
 
@@ -768,6 +780,7 @@ def process_text(
         flattened_chunks,
         tokenizer,
         model,
+        layers=layers,
         keep_hidden_states_on_device=keep_hidden_states_on_device,
     )
 
@@ -815,25 +828,17 @@ class ReportBatch(BaseDataclass):
     def available_groupings(self):
         return [item.word_grouping for item in self._data]
 
-    def get_text_embeddings(self, layers_spec: str | list[int]):
+    def get_text_embeddings(self):
         """
-        Extract sentence-level embeddings for each text in the batch.
-
-        Args:
-            layers_spec: Layer specification (string digits or negative indices); see
-                :func:`pelinker.text.models.normalize_layers_spec`. Not ``\"sent\"``.
+        Extract sentence-level embeddings for each text in the batch, from the layers
+        :func:`texts_to_vrep` kept.
 
         Returns:
             list[torch.Tensor]: List of embeddings, one per text in self.texts
         """
 
-        layers = normalize_layers_spec(
-            layers_spec,
-            n_hidden_states=self.chunk_mapper.tensor.shape[0],
-        )
-        # Extract chunk-level embeddings from chunk_mapper.tensor
-        # chunk_mapper.tensor has shape: n_layers x n_chunks x n_tokens x n_emb
-        chunk_embeddings = tt_aggregate_normalize(self.chunk_mapper.tensor, layers)
+        # chunk_mapper.tensor has shape: n_selected_layers x n_chunks x n_tokens x n_emb
+        chunk_embeddings = tt_aggregate_normalize(self.chunk_mapper.tensor)
 
         # Map chunks back to texts
         # Group chunks by text index

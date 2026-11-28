@@ -105,7 +105,9 @@ class ChunkMapper(BaseDataclass):
     grouping pass; read per-mode results from :class:`ReportBatch` instead.
     """
 
-    tensor: torch.Tensor  # n_layers x n_batch x n_len x n_emb - tensor where n_batch dim goes over all chunks
+    tensor: (
+        torch.Tensor
+    )  # n_selected_layers x n_batch x n_len x n_emb; n_batch runs over all chunks
     chunks: list[str]  # flat list of chunks
     token_spans_list: list[
         list[tuple[int, int]]

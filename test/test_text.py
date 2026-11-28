@@ -9,6 +9,6 @@ def test_splitting(text):
 
 def test_pro_text(batched_texts, tokenizer_model_pubmedbert, nlp):
     t_tokenizer, t_model = tokenizer_model_pubmedbert
-    chunk_mapper = process_text(batched_texts, t_tokenizer, t_model)
+    chunk_mapper = process_text(batched_texts, t_tokenizer, t_model, layers=[-1])
 
     assert len(chunk_mapper.chunks) == 47

@@ -148,6 +148,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Stage-A embedding on GPU routes spaCy's CuPy allocations through torch's memory pool,
   so the parse no longer runs out of memory beside the encoder's cache on a shared GPU.
+- Stage-A embedding copies only the hidden states named by `layers_spec` off the encoder,
+  and builds negative rows only for the sampled candidates; output is unchanged.
+  `text_to_tokens_embeddings` and `process_text` take a required `layers`;
+  `ReportBatch.get_text_embeddings()` no longer takes a layer spec.
+- `load_models("bluebert")` loads again under transformers 5: its config names no
+  `model_type`, so it is loaded with the BERT classes directly.
 - Stage-(A) weak labels read an intransitive change verb ("levels increased") as
   `forward`. Relations listed in the new `data/curated/anticausative.csv` (pairs KB
   column `is_anticausative`) now read such a mention like an agentless passive

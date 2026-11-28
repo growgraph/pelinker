@@ -1,4 +1,4 @@
-from transformers import AutoModel, AutoTokenizer
+from transformers import AutoModel, AutoTokenizer, BertModel, BertTokenizerFast
 from sentence_transformers import SentenceTransformer
 
 
@@ -22,6 +22,12 @@ def load_models(model_type, sentence=False):
         raise ValueError(f"{model_type} unsupported")
     if sentence:
         tokenizer, model = None, SentenceTransformer(spec)
+    elif model_type == "bluebert":
+        # Its config.json has no `model_type`, so the Auto classes cannot resolve it.
+        tokenizer, model = (
+            BertTokenizerFast.from_pretrained(spec),
+            BertModel.from_pretrained(spec),
+        )
     else:
         tokenizer, model = (
             AutoTokenizer.from_pretrained(spec),
