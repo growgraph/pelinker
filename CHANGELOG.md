@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `--grid-jobs N` on `pelinker-model-selection`, `pelinker-dim-selection`,
+  `pelinker-scale-curve` and `run/analysis/revision_curve.py` (`grid_n_jobs` in
+  `ClusteringOptimizationConfig`): runs the `min_cluster_size` grid's HDBSCAN fits in `N`
+  worker processes (`-1`: every core). Default 1. Clusters, DBCV, ARI and the chosen MCS
+  are the same for every `N`; `icm` can differ in the last bits.
 - Baselines `weak_clf`, `kmeans`, `agglomerative` (linker's PCA / clustering space) and
   `kb_label_merge` in `pelinker.eval.baselines` and `run_baselines.py`, each with a uniform
   `MentionGrouping`; a partition regime (`evaluate_partition`, `--regimes`, `--reference`)

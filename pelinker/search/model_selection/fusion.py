@@ -9,6 +9,7 @@ from typing import Literal
 import pandas as pd
 from numpy.random import RandomState
 
+from pelinker.clustering.grid import check_grid_jobs
 from pelinker.clustering.ranking import outer_score_from_summary_row
 from pelinker.core.config import ClusteringOptimizationConfig, NegativeScreenerConfig
 from pelinker.search.model_selection_checkpoint import combination_key_from_members
@@ -42,6 +43,7 @@ def clustering_optimization_config_for_run(
     mention_cap_seed: int,
     class_view: ClassView = "raw",
     class_kb_path: pathlib.Path | None = None,
+    grid_n_jobs: int = 1,
 ) -> ClusteringOptimizationConfig:
     kind: Literal["lda", "svm"] = "svm" if screener_kind == "svm" else "lda"
     ns = NegativeScreenerConfig(kind=kind, negative_label=negative_label)
@@ -61,6 +63,7 @@ def clustering_optimization_config_for_run(
         mention_cap_seed=mention_cap_seed,
         class_view=class_view,
         class_kb_path=None if class_kb_path is None else str(class_kb_path),
+        grid_n_jobs=check_grid_jobs(grid_n_jobs),
         ambient_screener=ns,
     )
 

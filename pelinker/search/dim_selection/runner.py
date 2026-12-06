@@ -221,6 +221,7 @@ def run_dim_selection(
     class_view: ClassView = "raw",
     class_kb_path: pathlib.Path | None = None,
     persist_labels: bool = False,
+    grid_n_jobs: int = 1,
 ) -> None:
     """
     Search ``(pca_components, umap_dim)`` for one embedding parquet.
@@ -369,6 +370,7 @@ def run_dim_selection(
         mention_cap_seed=mention_cap_seed,
         class_view=class_view,
         class_kb_path=class_kb_path,
+        grid_n_jobs=grid_n_jobs,
     )
 
     console.print(

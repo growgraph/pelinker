@@ -11,6 +11,7 @@ from pelinker.search.dim_selection.checkpoint import DEFAULT_CHECKPOINT_NAME
 from pelinker.search.dim_selection.grids import DEFAULT_PCA_GRID, DEFAULT_UMAP_GRID
 from pelinker.core.onto import NEGATIVE_LABEL
 from pelinker.core.paths import ExpandedPath
+from pelinker.cli.options import grid_jobs_option
 from pelinker.kb.classes import check_class_view
 
 _EPILOG = """
@@ -279,6 +280,7 @@ Metrics (same two-level stack as model selection):
         "cluster_stability.py). Off by default: it adds one row per mention per draw."
     ),
 )
+@grid_jobs_option
 def main(
     input_parquet: pathlib.Path,
     report_path: pathlib.Path,
@@ -315,6 +317,7 @@ def main(
     negative_label: str,
     screener_kind: str,
     persist_labels: bool,
+    grid_n_jobs: int,
 ) -> None:
     run_dim_selection(
         input_parquet=input_parquet,
@@ -352,6 +355,7 @@ def main(
         negative_label=negative_label,
         screener_kind=screener_kind,
         persist_labels=persist_labels,
+        grid_n_jobs=grid_n_jobs,
     )
 
 

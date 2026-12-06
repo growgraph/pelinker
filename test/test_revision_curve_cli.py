@@ -163,3 +163,45 @@ def test_reldir_view_without_a_kb_is_refused(tmp_path: Path) -> None:
 
     assert result.exit_code != 0
     assert "--class-kb-path" in result.output
+
+
+def test_grid_workers_write_the_same_curve_and_labels(tmp_path: Path) -> None:
+    parquet, kb_path, polarity = _write_inputs(tmp_path)
+    outputs = {}
+    for jobs in ("1", "2"):
+        out = tmp_path / f"report-{jobs}"
+        result = CliRunner().invoke(
+            cli.main,
+            [
+                "--input-parquet",
+                str(parquet),
+                "--class-kb-path",
+                str(kb_path),
+                "--polarity-pairs",
+                str(polarity),
+                "--report-dir",
+                str(out),
+                "--skip-umap",
+                "--pca-components",
+                "3",
+                "--mcs",
+                "5",
+                "--mcs",
+                "10",
+                "--mcs",
+                "20",
+                "--grid-jobs",
+                jobs,
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        outputs[jobs] = out
+
+    for name in ("revision_curve.csv", "revision_events.csv"):
+        pd.testing.assert_frame_equal(
+            pd.read_csv(outputs["1"] / name), pd.read_csv(outputs["2"] / name)
+        )
+    pd.testing.assert_frame_equal(
+        pd.read_parquet(outputs["1"] / "revision_grid_labels.parquet"),
+        pd.read_parquet(outputs["2"] / "revision_grid_labels.parquet"),
+    )

@@ -471,6 +471,7 @@ Measures the quality of embeddings obtained from stage (A) by evaluating cluster
   - Shared mention-frame load with `pelinker-fit`: optional `--drop-rare-entities`, `--max-mentions-per-entity`, then `--clustering-sample-rows` (omit = all loaded rows)
   - **Optional**: `--selected-labels-kb-path` parameter to evaluate quality over a specific subset of labels from a selected knowledge base CSV file
   - `--class-view` (default `reldir`) and `--class-kb-path` set the classes ARI scores against — see [Class views](#class-views). The same two options exist on `pelinker-dim-selection` and `pelinker-scale-curve`
+  - `--grid-jobs N` (default 1; `-1` = every core) runs the `min_cluster_size` grid in `N` worker processes. Each grid value is an independent HDBSCAN fit and HDBSCAN itself runs on one core, so without it a draw's grid runs on a single core. Cluster labels, DBCV, ARI and the chosen MCS are the same for every `N`; the reported within-cluster spread (`icm`) can differ in the last bits, because torch's reductions sum in an order that depends on the thread count. The same option exists on `pelinker-dim-selection`, `pelinker-scale-curve` and `revision_curve.py`. Several search processes at once: keep the sum of their `N` at or below the core count
 - **Metrics** (two-level, same as `dim_selection.py`):
   - **MCS** (`min_cluster_size`): HDBSCAN hyperparameter — smallest cluster HDBSCAN will form; searched on an inner grid
   - **Inner** (choose MCS): `grid_objective=dbcv_ari_geomean` — clip mean DBCV and mean ARI at 0, take `sqrt(dbcv*ari)` per bootstrap sample, smooth, then pick the largest MCS within one *paired* standard error of the best (`grid_one_se_k`, default 1.0). The geometric mean ranks grid points identically under any rescaling of either metric, so nothing needs normalizing
@@ -629,7 +630,7 @@ coordinates. Per size it counts, against the KB's relations:
 A relation is a component of a cluster when it passes `--min-mentions` (5), `--min-within`
 (0.10, its share of the cluster) and `--min-capture` (0.10, the cluster's share of its
 clustered mentions). Splits use the mention and capture floors only. Sampling, transform
-and grid options match `pelinker-dim-selection`.
+and grid options match `pelinker-dim-selection`, `--grid-jobs` included.
 
 ```bash
 uv run python run/analysis/revision_curve.py \

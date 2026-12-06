@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import logging
 import warnings
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Literal
+from functools import partial
+from typing import Literal, TypeVar
 
 from pelinker.core.config import GridObjectiveSpec
 from pelinker.kb.classes import reference_label_column
@@ -15,10 +16,13 @@ import hdbscan
 import numpy as np
 import pandas as pd
 import torch
+from joblib import Parallel, delayed
 from sklearn.metrics import adjusted_rand_score
 from torch.nn import functional as F
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 _FLAT_CURVE_EPS = 1e-12
 """Below this range, a pooled objective curve is treated as carrying no signal."""
@@ -739,11 +743,118 @@ def _adjusted_rand_index_vs_entity_codes(
     return float(adjusted_rand_score(y_true, y_pred))
 
 
+HDBSCAN_DEFAULT_CORE_DIST_N_JOBS = 4
+"""``hdbscan.HDBSCAN``'s own default for ``core_dist_n_jobs``."""
+
+
+def check_grid_jobs(n_jobs: int) -> int:
+    """Validate a worker count for the ``min_cluster_size`` grid.
+
+    Args:
+        n_jobs: ``1`` runs the grid in this process; ``k > 1`` uses ``k`` worker
+            processes; ``-1`` uses one per CPU core (joblib's convention).
+
+    Returns:
+        ``n_jobs`` unchanged.
+
+    Raises:
+        ValueError: ``n_jobs`` is 0 or below -1.
+    """
+    if n_jobs == 0 or n_jobs < -1:
+        raise ValueError(f"grid n_jobs must be >= 1 or -1, got {n_jobs}")
+    return n_jobs
+
+
+def map_cluster_sizes(
+    fn: Callable[[int], T], sizes: Sequence[int], n_jobs: int = 1
+) -> list[T]:
+    """Apply ``fn`` to every grid size, in grid order.
+
+    Every HDBSCAN fit on the grid is independent of the others, so the sizes can run in
+    worker processes. ``fn`` must be picklable (a module-level function or a
+    ``functools.partial`` of one); its arguments are pickled once per task, so pass arrays,
+    not frames carrying embeddings.
+
+    Args:
+        fn: Work for one ``min_cluster_size``.
+        sizes: Grid values.
+        n_jobs: See :func:`check_grid_jobs`.
+
+    Returns:
+        ``[fn(s) for s in sizes]``, whatever ``n_jobs`` is.
+    """
+    check_grid_jobs(n_jobs)
+    if n_jobs == 1 or len(sizes) <= 1:
+        return [fn(int(s)) for s in sizes]
+    return list(
+        Parallel(n_jobs=n_jobs, backend="loky")(delayed(fn)(int(s)) for s in sizes)
+    )
+
+
+def core_dist_jobs_for(n_jobs: int) -> int:
+    """HDBSCAN ``core_dist_n_jobs`` to use when the grid runs with ``n_jobs`` workers.
+
+    Inside grid workers each fit stays single-process, so the machine is not
+    oversubscribed. The fit's result does not depend on this value.
+    """
+    return HDBSCAN_DEFAULT_CORE_DIST_N_JOBS if n_jobs == 1 else 1
+
+
+def _grid_point(
+    umap_values: np.ndarray,
+    entity_codes: np.ndarray | None,
+    max_pairs_per_cluster: int,
+    core_dist_n_jobs: int,
+    size: int,
+) -> tuple[int, float, int, float, float] | None:
+    """Metrics of one ``min_cluster_size``; ``None`` when HDBSCAN finds no cluster."""
+    clusterer = hdbscan.HDBSCAN(
+        min_cluster_size=size,
+        gen_min_span_tree=True,
+        core_dist_n_jobs=core_dist_n_jobs,
+    )
+    labels = clusterer.fit_predict(umap_values)
+
+    ic = []
+    for ix in np.unique(labels):
+        if ix == -1:
+            continue
+        cluster_values = umap_values[labels == ix]
+        if len(cluster_values) < 2:
+            continue
+        tgroup = torch.from_numpy(cluster_values)
+        st = cosine_similarity_std(
+            tgroup, max_pairs=max_pairs_per_cluster, random_seed=13
+        )
+        ic += [float(st)]
+
+    icm = float(np.mean(ic)) if ic else float("nan")
+
+    unique_labels = set(labels.tolist())
+    n_clusters = len(unique_labels) - (1 if -1 in unique_labels else 0)
+
+    if n_clusters >= 2:
+        rv = getattr(clusterer, "relative_validity_", None)
+        dbcv = float(rv) if rv is not None else float("nan")
+    else:
+        dbcv = float("nan")
+
+    if entity_codes is not None:
+        ari = _adjusted_rand_index_vs_entity_codes(entity_codes, labels)
+    else:
+        ari = float("nan")
+
+    if n_clusters < 1:
+        return None
+    return (size, icm, n_clusters, dbcv, ari)
+
+
 def evaluate_cluster_size_grid(
     dfr2: pd.DataFrame,
     umap_columns: list[str],
     sizes: list[int],
     max_pairs_per_cluster: int = 200_000,
+    n_jobs: int = 1,
 ) -> pd.DataFrame:
     """
     Evaluate clustering metrics on a grid of min_cluster_size values.
@@ -752,6 +863,15 @@ def evaluate_cluster_size_grid(
     adjusted Rand index vs. the reference labels (noise label -1 excluded). The reference
     is ``entity_class`` when a class view was applied (:mod:`pelinker.kb.classes`),
     otherwise the raw ``entity`` label.
+
+    Args:
+        dfr2: Clustering coordinates plus the reference label columns.
+        umap_columns: Coordinate columns HDBSCAN clusters.
+        sizes: ``min_cluster_size`` grid.
+        max_pairs_per_cluster: Pair sample cap for the within-cluster cosine spread.
+        n_jobs: Worker processes for the grid (:func:`check_grid_jobs`). The result is
+            the same for every value, except ``icm`` in the last bits (torch reductions
+            sum in a thread-count-dependent order).
 
     Returns:
         DataFrame with columns: min_cluster_size, icm, n_clusters, dbcv, ari
@@ -765,42 +885,16 @@ def evaluate_cluster_size_grid(
             .cat.codes.to_numpy(dtype=np.int64, copy=False)
         )
 
-    metrics = []
-    for size in sizes:
-        clusterer = hdbscan.HDBSCAN(min_cluster_size=size, gen_min_span_tree=True)
-        labels = clusterer.fit_predict(umap_values)
-
-        ic = []
-        for ix in np.unique(labels):
-            if ix == -1:
-                continue
-            cluster_values = umap_values[labels == ix]
-            if len(cluster_values) < 2:
-                continue
-            tgroup = torch.from_numpy(cluster_values)
-            st = cosine_similarity_std(
-                tgroup, max_pairs=max_pairs_per_cluster, random_seed=13
-            )
-            ic += [float(st)]
-
-        icm = np.mean(ic) if ic else np.nan
-
-        unique_labels = set(labels)
-        n_clusters = len(unique_labels) - (1 if -1 in unique_labels else 0)
-
-        if n_clusters >= 2:
-            rv = getattr(clusterer, "relative_validity_", None)
-            dbcv = float(rv) if rv is not None else float("nan")
-        else:
-            dbcv = np.nan
-
-        if entity_codes is not None:
-            ari = _adjusted_rand_index_vs_entity_codes(entity_codes, labels)
-        else:
-            ari = float("nan")
-
-        if n_clusters >= 1:
-            metrics += [(size, icm, n_clusters, dbcv, ari)]
+    point = partial(
+        _grid_point,
+        umap_values,
+        entity_codes,
+        max_pairs_per_cluster,
+        core_dist_jobs_for(n_jobs),
+    )
+    metrics = [
+        row for row in map_cluster_sizes(point, sizes, n_jobs) if row is not None
+    ]
 
     return pd.DataFrame(
         metrics, columns=["min_cluster_size", "icm", "n_clusters", "dbcv", "ari"]

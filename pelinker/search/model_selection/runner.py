@@ -148,6 +148,7 @@ def run_model_selection(
     manifold_kind: str = "umap",
     umap_n_neighbors: int | None = None,
     skip_umap: bool = False,
+    grid_n_jobs: int = 1,
 ) -> None:
     """
     Process multiple parquet files and compute optimal cluster sizes.
@@ -423,6 +424,7 @@ def run_model_selection(
                     mention_cap_seed=mention_cap_seed,
                     class_view=class_view,
                     class_kb_path=class_kb_path,
+                    grid_n_jobs=grid_n_jobs,
                 )
 
                 status_parts_base = [
@@ -705,6 +707,7 @@ def run_model_selection(
                         mention_cap_seed=mention_cap_seed,
                         class_view=class_view,
                         class_kb_path=class_kb_path,
+                        grid_n_jobs=grid_n_jobs,
                     )
 
                     fusion_status_base = (
@@ -1037,6 +1040,7 @@ def run_model_selection(
             mention_cap_seed=mention_cap_seed,
             class_view=class_view,
             class_kb_path=class_kb_path,
+            grid_n_jobs=grid_n_jobs,
         )
         console.print(
             "[cyan]Materializing best clustering report for UMAP (not held in memory)...[/cyan]"

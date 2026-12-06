@@ -44,12 +44,18 @@ import json
 import logging
 import pathlib
 from dataclasses import asdict
+from functools import partial
 
 import click
 import numpy as np
 import pandas as pd
 
-from pelinker.clustering.fit import fit_hdbscan_on_umap, fit_transformer_on_manifold
+from pelinker.cli.options import grid_jobs_option
+from pelinker.clustering.fit import (
+    fit_transformer_on_manifold,
+    hdbscan_labels_at_size,
+)
+from pelinker.clustering.grid import core_dist_jobs_for, map_cluster_sizes
 from pelinker.clustering.revision import (
     PolarityPairs,
     RevisionThresholds,
@@ -63,6 +69,7 @@ from pelinker.core.config import (
 )
 from pelinker.core.paths import ExpandedPath
 from pelinker.kb.classes import (
+    ENTITY_CLASS_COLUMN,
     RELATION_COLUMN,
     RELATION_DIRECTION_COLUMN,
     KbClasses,
@@ -218,6 +225,7 @@ def resolve_polarity(
     type=click.IntRange(min=1),
     help="Component floor: mentions of the relation in the cluster.",
 )
+@grid_jobs_option
 def main(
     input_parquet: pathlib.Path,
     report_dir: pathlib.Path,
@@ -244,6 +252,7 @@ def main(
     min_within: float,
     min_capture: float,
     min_mentions: int,
+    grid_n_jobs: int,
 ) -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     try:
@@ -306,10 +315,20 @@ def main(
     curve_rows: list[dict[str, object]] = []
     event_rows: list[dict[str, object]] = []
     label_parts: list[pd.DataFrame] = []
-    for size in sizes:
-        fit = fit_hdbscan_on_umap(coords, manifold, size)
+    # Workers get the label columns only: the manifold frame carries the embeddings.
+    reference = manifold[
+        [c for c in ("entity", ENTITY_CLASS_COLUMN) if c in manifold.columns]
+    ]
+    fits = map_cluster_sizes(
+        partial(
+            hdbscan_labels_at_size, coords, reference, core_dist_jobs_for(grid_n_jobs)
+        ),
+        sizes,
+        grid_n_jobs,
+    )
+    for size, (cluster_labels, dbcv, ari) in zip(sizes, fits, strict=True):
         report = analyze_revision(
-            fit.cluster_labels.tolist(),
+            cluster_labels.tolist(),
             relations,
             directions=directions,
             thresholds=thresholds,
@@ -321,15 +340,13 @@ def main(
             {
                 "min_cluster_size": size,
                 **counts,
-                "dbcv": fit.fit_metrics.dbcv,
-                "ari": fit.fit_metrics.ari,
+                "dbcv": dbcv,
+                "ari": ari,
             }
         )
         event_rows.extend({"min_cluster_size": size, **e} for e in report.events())
         label_parts.append(
-            identity.assign(
-                min_cluster_size=size, cluster=fit.cluster_labels.astype(int)
-            )
+            identity.assign(min_cluster_size=size, cluster=cluster_labels.astype(int))
         )
 
     reported_dim = 0 if skip_umap else umap_dim

@@ -9,6 +9,7 @@ import click
 from pelinker.core.onto import NEGATIVE_LABEL
 from pelinker.search.scale_curve import DEFAULT_RUNGS, run_scale_curve
 from pelinker.core.paths import ExpandedPath
+from pelinker.cli.options import grid_jobs_option
 from pelinker.kb.classes import check_class_view
 
 _EPILOG = """
@@ -159,6 +160,7 @@ size. Widen the grid and re-run before trusting the slope.
     default=None,
     help="Pairs KB (*.pairs.csv) the mentions were embedded with; required unless --class-view raw.",
 )
+@grid_jobs_option
 def main(
     input_parquet: pathlib.Path,
     report_path: pathlib.Path,
@@ -189,6 +191,7 @@ def main(
     mention_cap_seed: int | None,
     class_view: str,
     class_kb_path: pathlib.Path | None,
+    grid_n_jobs: int,
 ) -> None:
     """Measure how the chosen min_cluster_size scales with the mention-frame size."""
     curve = run_scale_curve(
@@ -221,6 +224,7 @@ def main(
         mention_cap_seed=seed if mention_cap_seed is None else mention_cap_seed,
         class_view=check_class_view(class_view, class_kb_path),
         class_kb_path=class_kb_path,
+        grid_n_jobs=grid_n_jobs,
     )
     if curve is None:
         raise SystemExit(1)

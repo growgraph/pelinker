@@ -11,6 +11,7 @@ from pelinker.search.model_selection_checkpoint import DEFAULT_CHECKPOINT_NAME, 
 from pelinker.core.onto import NEGATIVE_LABEL
 from pelinker.reports.paths import MODEL_SELECTION_RUN_REPORT_BASENAME
 from pelinker.core.paths import ExpandedPath
+from pelinker.cli.options import grid_jobs_option
 from pelinker.kb.classes import check_class_view
 
 _EPILOG = """
@@ -280,6 +281,7 @@ Metrics (same two-level stack as dim selection):
         "(requires prior singleton scores in checkpoint); all: singletons then enabled fusions."
     ),
 )
+@grid_jobs_option
 def main(
     input_dir: pathlib.Path,
     report_path: pathlib.Path,
@@ -315,6 +317,7 @@ def main(
     mode: RunMode,
     negative_label: str,
     screener_kind: str,
+    grid_n_jobs: int,
 ) -> None:
     run_model_selection(
         input_dir=input_dir,
@@ -351,4 +354,5 @@ def main(
         mode=mode,
         negative_label=negative_label,
         screener_kind=screener_kind,
+        grid_n_jobs=grid_n_jobs,
     )

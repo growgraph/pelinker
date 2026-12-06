@@ -96,12 +96,18 @@ def fit_hdbscan_on_umap(
     min_cluster_size: int,
     *,
     prediction_data: bool = False,
+    core_dist_n_jobs: int = 4,
 ) -> ManifoldHdbscanFitResult:
-    """Run HDBSCAN on precomputed UMAP clustering coordinates."""
+    """Run HDBSCAN on precomputed UMAP clustering coordinates.
+
+    ``core_dist_n_jobs`` is HDBSCAN's own worker count for core distances (its default is
+    4); pass 1 inside a process pool. The result does not depend on it.
+    """
     clusterer = hdbscan.HDBSCAN(
         min_cluster_size=min_cluster_size,
         gen_min_span_tree=True,
         prediction_data=prediction_data,
+        core_dist_n_jobs=core_dist_n_jobs,
     )
     cluster_labels_arr = clusterer.fit_predict(umap_clustering)
     cluster_labels = cluster_labels_arr.astype(int, copy=False)
@@ -116,6 +122,24 @@ def fit_hdbscan_on_umap(
         cluster_labels=cluster_labels,
         fit_metrics=fit_metrics,
     )
+
+
+def hdbscan_labels_at_size(
+    coords: np.ndarray,
+    reference: pd.DataFrame,
+    core_dist_n_jobs: int,
+    min_cluster_size: int,
+) -> tuple[np.ndarray, float | None, float | None]:
+    """Cluster labels, DBCV and ARI at one ``min_cluster_size``: one unit of grid work.
+
+    Module-level and argument-ordered for ``functools.partial`` over the grid
+    (:func:`pelinker.clustering.grid.map_cluster_sizes`). ``reference`` needs only the
+    label columns ARI reads (``entity`` and, under a class view, ``entity_class``).
+    """
+    fit = fit_hdbscan_on_umap(
+        coords, reference, min_cluster_size, core_dist_n_jobs=core_dist_n_jobs
+    )
+    return fit.cluster_labels, fit.fit_metrics.dbcv, fit.fit_metrics.ari
 
 
 def fit_manifold_clustering(

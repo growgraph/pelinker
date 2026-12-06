@@ -303,6 +303,7 @@ def evaluate_selection_sample(
         umap_clustering_df,
         [c for c in umap_clustering_df.columns if c not in reference_columns],
         sizes,
+        n_jobs=config.grid_n_jobs,
     )
     if len(metrics_df) == 0:
         return None

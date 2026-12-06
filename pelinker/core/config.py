@@ -481,6 +481,10 @@ class ClusteringOptimizationConfig:
     """Weight on ``log(n_clusters / n_ref)`` added to the grid objective (0 = disabled)."""
     grid_n_entities: int | None = None
     """Reference entity count for the cluster-count term; when ``None``, uses max mean cluster count on the grid."""
+    grid_n_jobs: int = 1
+    """Worker processes for the ``min_cluster_size`` grid: 1 runs it in-process, -1 uses
+    every core. Clusters, DBCV, ARI and the chosen MCS do not depend on it, so it is not
+    part of any run fingerprint."""
     ambient_screener: NegativeScreenerConfig = field(
         default_factory=NegativeScreenerConfig
     )
