@@ -65,10 +65,14 @@ from pelinker.kb.classes import (
 )
 from pelinker.search.selection import load_selection_frame
 from pelinker.clustering.transform import (
+    PARAMETRIC_EXTRA_HINT,
     EmbeddingTransformer,
+    ParametricUMAPUnavailableError,
     TransformArtifacts,
     load_clustering_manifold,
+    parametric_umap_available,
     parametric_umap_sidecar_dir,
+    require_parametric_umap,
     save_clustering_manifold,
     score_transform_artifacts,
     is_parametric_umap,
@@ -115,6 +119,40 @@ logger = logging.getLogger(__name__)
 DEFAULT_CLUSTER_MEMBERSHIP_THRESHOLD = 0.3
 
 _ROW_ID_COL = "_pelinker_row_id"
+
+LINKER_FORMAT_VERSION = 1
+"""Format of the artifact :meth:`Linker.dump` writes. An artifact without a stamp reads as
+``0`` and loads through the :data:`_LINKER_LOAD_DEFAULTS` backfill; one newer than this is
+refused. Bump it when a change to the pickled state needs more than a backfilled default."""
+
+
+class UnsupportedLinkerFormatError(ValueError):
+    """A linker artifact was written in a format newer than this code reads."""
+
+
+def _check_linker_format_version(version: int) -> None:
+    if version > LINKER_FORMAT_VERSION:
+        raise UnsupportedLinkerFormatError(
+            f"linker artifact format version {version} is newer than the "
+            f"{LINKER_FORMAT_VERSION} this pelinker reads; upgrade pelinker"
+        )
+
+
+def _restore_linker(format_version: int) -> Linker:
+    """Unpickling entry point (see :meth:`Linker.__reduce__`).
+
+    Runs on the first opcodes of the pickle stream, so a too-new artifact is refused
+    before any of the model state is unpickled.
+    """
+    _check_linker_format_version(format_version)
+    return Linker.__new__(Linker)
+
+
+def _is_parametric_import_error(exc: ImportError) -> bool:
+    return exc.name in ("tensorflow", "keras", "tf_keras") or "parametric_umap" in str(
+        exc
+    )
+
 
 _LINKER_LOAD_DEFAULTS: dict[str, object] = {
     "embedding_metadata": None,
@@ -403,56 +441,41 @@ def _fit_entity_head_with_fidelity(
     return head, metrics
 
 
-_REQUIRED_MANIFOLD_KIND: dict[str, str] = {
-    "compact": "parametric",
-    "legacy": "umap",
+_ALLOWED_MANIFOLD_KINDS: dict[str, tuple[str, ...]] = {
+    "compact": ("umap", "parametric"),
+    "legacy": ("umap",),
 }
 
 
-def _align_manifold_kind_with_predict_mode(
+def _check_manifold_kind_for_predict_mode(
     transform_config: TransformConfig, *, predict_mode: str
-) -> TransformConfig:
-    """Make ``manifold_kind`` match ``predict_mode``, raising on an explicit conflict.
+) -> None:
+    """Refuse a ``manifold_kind`` that ``predict_mode`` cannot predict through.
 
-    ``predict_mode`` dictates the manifold: compact ships a ParametricUMAP encoder,
-    legacy ships standard UMAP plus HDBSCAN prediction data. This used to be a silent
-    overwrite, which mattered because ``min_cluster_size`` is selected upstream on
-    standard-UMAP coordinates and then applied here — under the ``compact`` default the
-    hyperparameter silently crossed a coordinate-system change.
-
-    A caller who left the field at its default gets it filled in (with a note when that
-    changes the coordinates the upstream search used). A caller who set it explicitly to
-    something inconsistent gets an error instead of a surprise.
+    Both modes run on standard UMAP by default, so the fit clusters in the same
+    coordinates the searches select ``min_cluster_size`` on. ``compact`` also accepts
+    ``parametric`` (ParametricUMAP encoder + MLP head) as an opt-in. ``legacy`` ships
+    HDBSCAN prediction data computed on standard UMAP and accepts nothing else. The
+    manifold is never rewritten here: a silent change would move ``min_cluster_size``
+    across a coordinate-system change.
     """
-    required = _REQUIRED_MANIFOLD_KIND.get(predict_mode)
-    if required is None:
+    allowed = _ALLOWED_MANIFOLD_KINDS.get(predict_mode)
+    if allowed is None:
         raise ValueError(
-            f"predict_mode must be one of {sorted(_REQUIRED_MANIFOLD_KIND)}, "
+            f"predict_mode must be one of {sorted(_ALLOWED_MANIFOLD_KINDS)}, "
             f"got {predict_mode!r}"
         )
-    current = transform_config.manifold_kind
-    if current == required:
-        return transform_config
-
-    default_kind = TransformConfig.__dataclass_fields__["manifold_kind"].default
-    if current != default_kind:
+    if transform_config.manifold_kind not in allowed:
         raise ValueError(
-            f"predict_mode={predict_mode!r} requires manifold_kind={required!r}, but "
-            f"manifold_kind={current!r} was set explicitly. Either drop the explicit "
-            f"manifold_kind or switch predict_mode."
+            f"predict_mode={predict_mode!r} requires manifold_kind in {list(allowed)}, "
+            f"but manifold_kind={transform_config.manifold_kind!r} was set. Either drop "
+            f"the explicit manifold_kind or switch predict_mode."
         )
-    logger.info(
-        "predict_mode=%s: using manifold_kind=%r (default %r). Note that "
-        "min_cluster_size chosen upstream on %r coordinates is being applied to %r "
-        "coordinates; run pelinker-scale-curve / model-selection with the same "
-        "manifold to keep the two aligned.",
-        predict_mode,
-        required,
-        default_kind,
-        default_kind,
-        required,
-    )
-    return replace(transform_config, manifold_kind=required)
+    if (
+        not transform_config.skip_umap
+        and transform_config.manifold_kind == "parametric"
+    ):
+        require_parametric_umap("manifold_kind='parametric'")
 
 
 def _measure_distillation_fidelity(
@@ -927,6 +950,14 @@ class Linker:
         self.nlp_model_name: str = kwargs.pop("nlp_model_name", "en_core_web_lg")
         self._nlp: object | None = None
         self._fit_clustering_report: ModelSelectionReport | None = None
+        self.format_version: int = LINKER_FORMAT_VERSION
+        """Artifact format this linker was loaded from (``0``: written before stamping);
+        :data:`LINKER_FORMAT_VERSION` for a linker built in this process or just dumped."""
+
+    def __reduce__(self) -> tuple[object, ...]:
+        # The format version is the reconstructor's argument, so unpickling checks it
+        # before it reads the (large, class-dependent) state that follows.
+        return (_restore_linker, (self.format_version,), self.__dict__)
 
     @staticmethod
     def filter_entities(
@@ -979,7 +1010,10 @@ class Linker:
                         target[k] = row[k]
 
     def dump(self, file_spec: str | pathlib.Path) -> None:
+        """Write the linker to ``{file_spec}.gz`` (joblib), stamped with
+        :data:`LINKER_FORMAT_VERSION`; a ParametricUMAP goes to a sidecar directory."""
         self._fit_clustering_report = None
+        self.format_version = LINKER_FORMAT_VERSION
         path = _linker_artifact_gz_path(file_spec)
         path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -1000,14 +1034,36 @@ class Linker:
 
     @classmethod
     def load(cls, file_spec: str | pathlib.Path) -> Linker:
+        """Read a linker written by :meth:`dump`.
+
+        Raises:
+            UnsupportedLinkerFormatError: the artifact's format version is newer than
+                :data:`LINKER_FORMAT_VERSION`.
+            ParametricUMAPUnavailableError: the artifact holds a ParametricUMAP and
+                TensorFlow (the ``parametric`` extra) is not installed.
+        """
         path = _linker_artifact_gz_path(file_spec)
-        pe_model = joblib.load(path)
+        try:
+            pe_model = joblib.load(path)
+        except UnsupportedLinkerFormatError as exc:
+            raise UnsupportedLinkerFormatError(f"{path}: {exc}") from None
+        except ImportError as exc:
+            if _is_parametric_import_error(exc) and not parametric_umap_available():
+                raise ParametricUMAPUnavailableError(
+                    f"{path} holds a ParametricUMAP, which needs TensorFlow; "
+                    f"{PARAMETRIC_EXTRA_HINT}"
+                ) from exc
+            raise
+        version = int(pe_model.__dict__.get("format_version", 0))
+        _check_linker_format_version(version)
+        pe_model.format_version = version
         for field, default in _LINKER_LOAD_DEFAULTS.items():
             if field not in pe_model.__dict__:
                 setattr(pe_model, field, default)
         sidecar = parametric_umap_sidecar_dir(path)
         if pe_model.transformer is not None and pe_model.transformer.umap is None:
             if sidecar.is_dir():
+                require_parametric_umap(f"{path} (its ParametricUMAP sidecar)")
                 pe_model.transformer.umap = load_clustering_manifold(sidecar)
                 logger.info("Loaded ParametricUMAP sidecar from %s", sidecar)
         return pe_model
@@ -1227,6 +1283,10 @@ class Linker:
                 self.embedding_metadata = embedding_metadata
 
             fc = fit_config or LinkerFitConfig()
+            # Before any loading or embedding: a manifold this fit cannot use fails now.
+            _check_manifold_kind_for_predict_mode(
+                transform_config, predict_mode=fc.predict_mode
+            )
             load_cfg = fc.to_clustering_sample_config()
 
             if embeddings is None:
@@ -1366,9 +1426,6 @@ class Linker:
                 "No rows left after excluding negative-label mentions for manifold fit"
             )
 
-        transform_config = _align_manifold_kind_with_predict_mode(
-            transform_config, predict_mode=fit_cfg.predict_mode
-        )
         self.transform_config = transform_config
         self.predict_mode = fit_cfg.predict_mode
 
@@ -1486,6 +1543,15 @@ class Linker:
                     if fit_cfg.class_kb_path is not None
                     else None
                 ),
+                predict_mode=fit_cfg.predict_mode,
+                manifold_kind=(
+                    None
+                    if transform_config.skip_umap
+                    else transform_config.manifold_kind
+                ),
+                skip_umap=transform_config.skip_umap,
+                pca_components=transform_config.pca_components,
+                umap_dim=transform_config.reported_umap_dim,
             ),
             kb_out_naming=kb_out_naming,
             kb_in_labels_map_path=kb_in_labels_map_path,

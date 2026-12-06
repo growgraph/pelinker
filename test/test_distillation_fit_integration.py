@@ -63,7 +63,7 @@ def _fit(tmp_path: Path, **fit_kwargs) -> Linker:
             pca_components=4,
             umap_components=2,
             cluster_viz_components=2,
-            # manifold_kind left at its default: predict_mode decides it.
+            # manifold_kind left at its default: standard UMAP in both modes.
             parametric_umap_n_training_epochs=1,
             umap_seed=13,
         ),
@@ -202,9 +202,12 @@ def test_explicit_manifold_kind_conflicting_with_predict_mode_is_rejected(
         )
 
 
-def test_default_manifold_kind_is_filled_in_from_predict_mode(tmp_path: Path) -> None:
-    """Leaving manifold_kind at its default still gets aligned, as before."""
-    linker = _fit(tmp_path, predict_mode="legacy")
+@pytest.mark.parametrize("predict_mode", ["compact", "legacy"])
+def test_default_manifold_kind_is_standard_umap(
+    tmp_path: Path, predict_mode: str
+) -> None:
+    """The fit clusters in the coordinates the searches select min_cluster_size on."""
+    linker = _fit(tmp_path, predict_mode=predict_mode)
 
     assert linker.transform_config is not None
     assert linker.transform_config.manifold_kind == "umap"

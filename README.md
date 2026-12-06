@@ -35,6 +35,7 @@ uv sync --extra dev
 |-------|------|
 | `docs` | MkDocs site |
 | `eval` | LLM provider SDKs for the gold pipeline (`run/eval/`) |
+| `parametric` | TensorFlow for ParametricUMAP (`manifold_kind=parametric`); standard UMAP needs none |
 | `preprocess` | ontology parsing for KB regeneration |
 | `gpu-cu13` / `gpu-cu12` | CUDA torch + CuPy; mutually exclusive |
 

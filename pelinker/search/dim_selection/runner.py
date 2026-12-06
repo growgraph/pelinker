@@ -72,6 +72,7 @@ from pelinker.search.selected_hyperparameters import (
 )
 from pelinker.search.selection import evaluate_selection_sample, load_selection_frame
 from pelinker.clustering.transform import TransformConfig
+from pelinker.core.config import SKIPPED_UMAP_DIM
 from pelinker.kb.classes import ClassView
 
 
@@ -86,6 +87,7 @@ def _write_handoff(
     umap_n_neighbors: int | None,
     run_fingerprint: str,
     class_view: str = "raw",
+    skip_umap: bool = False,
 ) -> None:
     """Emit ``selected_hyperparameters.json`` so ``pelinker-fit`` can read the winner."""
     chosen = payload.get("chosen")
@@ -114,6 +116,7 @@ def _write_handoff(
         run_fingerprint=run_fingerprint,
         outer_score=chosen.get("outer_score"),
         class_view=class_view,
+        skip_umap=skip_umap,
     )
     out = write_selected_hyperparameters(selected, report_path)
     console.print(
@@ -190,6 +193,7 @@ def run_dim_selection(
     refine: bool = True,
     cluster_viz_method: str = "pca",
     manifold_kind: str = "umap",
+    skip_umap: bool = False,
     umap_n_neighbors: int | None = None,
     min_class_size: int = 20,
     seed: int = 13,
@@ -224,6 +228,9 @@ def run_dim_selection(
     **Inner** ``min_cluster_size`` (MCS) uses ``grid_objective=dbcv_ari_geomean``.
     **Outer** cell ranking uses the same DBCV+ARI pooling across candidate cells
     (``outer_score``); ``best_score`` remains mean DBCV for heatmaps.
+
+    With ``skip_umap`` HDBSCAN clusters the PCA output directly: only ``pca_grid`` is
+    searched, ``umap_grid`` is ignored, and every output records ``umap_dim=0``.
     """
     console = Console(force_terminal=True, width=120, legacy_windows=False)
     input_parquet = input_parquet.expanduser()
@@ -246,7 +253,15 @@ def run_dim_selection(
         return
 
     pca_vals = parse_int_grid(pca_grid, name="pca")
-    umap_vals = parse_int_grid(umap_grid, name="umap")
+    if skip_umap:
+        # 0 is the "no UMAP stage" marker in every output (cell keys, CSVs, handoff).
+        umap_vals: tuple[int, ...] = (SKIPPED_UMAP_DIM,)
+        console.print(
+            "[yellow]--skip-umap: clustering on PCA output; --umap-grid is ignored "
+            "and outputs record umap_dim=0[/yellow]"
+        )
+    else:
+        umap_vals = parse_int_grid(umap_grid, name="umap")
 
     report_path = report_path.expanduser()
     report_path.mkdir(parents=True, exist_ok=True)
@@ -296,6 +311,9 @@ def run_dim_selection(
         class_view=class_view,
         class_kb_path=class_kb_path,
     )
+    if skip_umap:
+        # Added only when set, so fingerprints of existing runs stay valid for resume.
+        fp_payload["skip_umap"] = True
     run_fingerprint = compute_run_fingerprint(fp_payload)
 
     ckpt_path = (
@@ -380,13 +398,16 @@ def run_dim_selection(
 
         transform_config = TransformConfig(
             pca_components=pca_k,
-            umap_components=umap_d,
             umap_n_neighbors=umap_n_neighbors,
-            cluster_viz_components=cluster_viz_components_for_umap(umap_d),
+            cluster_viz_components=cluster_viz_components_for_umap(
+                pca_k if skip_umap else umap_d
+            ),
             cluster_viz_method=cluster_viz_method.lower(),
             manifold_kind=manifold_kind,  # type: ignore[arg-type]
             pca_seed=pca_seed,
             umap_seed=umap_seed,
+            skip_umap=skip_umap,
+            umap_components=umap_d,
         )
         export_layer = _export_layer(resolved_layer, pca_k, umap_d)
         file_metrics: list[pd.DataFrame] = []
@@ -561,7 +582,9 @@ def run_dim_selection(
             best_pca = int(winner["pca_components"])
             best_umap = int(winner["umap_dim"])
             already = {parse_cell_key(k) for k in completed if k.startswith("pca")}
-            refine_list = refine_cells(best_pca, best_umap, already=already)
+            refine_list = refine_cells(
+                best_pca, best_umap, already=already, skip_umap=skip_umap
+            )
             console.print(
                 f"[bold]Refine[/bold] around pca={best_pca} umap={best_umap}: "
                 f"{len(refine_list)} new cells"
@@ -617,6 +640,7 @@ def run_dim_selection(
         umap_n_neighbors=umap_n_neighbors,
         run_fingerprint=run_fingerprint,
         class_view=class_view,
+        skip_umap=skip_umap,
     )
 
     table = Table(title="Dim selection results (outer DBCV+ARI at pooled MCS)")

@@ -24,6 +24,9 @@ PredictMode = Literal["compact", "legacy"]
 
 _GRID_OBJECTIVES: frozenset[str] = frozenset(("dbcv", "ari", "dbcv_ari_geomean"))
 
+SKIPPED_UMAP_DIM = 0
+"""``umap_dim`` recorded wherever HDBSCAN clustered the PCA output directly (``skip_umap``)."""
+
 
 def _validate_batch_size(batch_size: int) -> None:
     if batch_size < 1:
@@ -352,7 +355,11 @@ class LinkerFitConfig:
     from whatever sample size selection happened to run at. See :mod:`pelinker.core.scaling`.
     """
     predict_mode: PredictMode = "compact"
-    """``compact``: ParametricUMAP + MLP entity head (no shipped HDBSCAN). ``legacy``: UMAP + HDBSCAN ``approximate_predict``."""
+    """``compact``: the fitted manifold + an MLP entity head distilled from the HDBSCAN
+    clusters (no shipped HDBSCAN). ``legacy``: the manifold + HDBSCAN
+    ``approximate_predict``. Either way the fit clusters with HDBSCAN; the mode only sets
+    what predict runs. The manifold is :attr:`TransformConfig.manifold_kind` (standard UMAP
+    by default; ``parametric`` is accepted with ``compact`` only)."""
     entity_head_hidden_layers: tuple[int, ...] = (256, 128, 128)
     """Hidden layer sizes for the compact MLP entity head (ignored in ``legacy`` mode)."""
     entity_head_holdout_fraction: float = 0.15
@@ -549,7 +556,13 @@ class TransformConfig:
     See :meth:`resolve_n_neighbors`.
     """
     manifold_kind: ManifoldKind = "umap"
-    """Clustering manifold: ``parametric`` (ParametricUMAP) or ``umap`` (standard UMAP). Compact fit forces ``parametric``."""
+    """Clustering manifold: ``umap`` (standard UMAP; new points go through ``transform``) or
+    ``parametric`` (ParametricUMAP, opt-in, needs ``predict_mode='compact'`` in a fit)."""
+    skip_umap: bool = False
+    """Cluster the PCA output directly, with no UMAP stage. ``umap_components``,
+    ``manifold_kind`` and the ParametricUMAP settings are then unused (``umap_components``
+    may be :data:`SKIPPED_UMAP_DIM`), and the clustering coordinates have
+    ``pca_components`` columns."""
     parametric_umap_n_training_epochs: int = 10
     """ParametricUMAP training epochs over the UMAP graph (ignored for ``manifold_kind='umap'``)."""
     parametric_umap_batch_size: int | None = None
@@ -571,6 +584,20 @@ class TransformConfig:
     DEFAULT_UMAP_N_NEIGHBORS: ClassVar[int] = 15
     """umap-learn's own default; used when :attr:`umap_n_neighbors` is ``None``."""
 
+    @property
+    def clustering_dim(self) -> int:
+        """Columns of the coordinates HDBSCAN clusters (PCA's when UMAP is skipped)."""
+        return self.pca_components if self.skip_umap else self.umap_components
+
+    @property
+    def clustering_dim_name(self) -> str:
+        return "pca_components" if self.skip_umap else "umap_components"
+
+    @property
+    def reported_umap_dim(self) -> int:
+        """``umap_dim`` as written to reports: ``0`` means no UMAP stage ran."""
+        return SKIPPED_UMAP_DIM if self.skip_umap else self.umap_components
+
     def resolve_n_neighbors(self, n_samples: int) -> int:
         """``n_neighbors`` for a frame of ``n_samples`` rows, clamped to what UMAP accepts.
 
@@ -587,16 +614,16 @@ class TransformConfig:
     def __post_init__(self):
         if self.pca_components < 1:
             raise ValueError("pca_components must be >= 1")
-        if self.umap_components < 2:
+        if not self.skip_umap and self.umap_components < 2:
             raise ValueError("umap_components must be >= 2")
         if self.umap_n_neighbors is not None and self.umap_n_neighbors < 2:
             raise ValueError("umap_n_neighbors must be >= 2 when provided")
         if self.cluster_viz_components < 2:
             raise ValueError("cluster_viz_components must be >= 2")
-        if self.cluster_viz_components > self.umap_components:
+        if self.cluster_viz_components > self.clustering_dim:
             raise ValueError(
-                "cluster_viz_components must be <= umap_components "
-                f"(got {self.cluster_viz_components} > {self.umap_components})"
+                f"cluster_viz_components must be <= {self.clustering_dim_name} "
+                f"(got {self.cluster_viz_components} > {self.clustering_dim})"
             )
         if self.cluster_viz_method not in ("pca", "umap"):
             raise ValueError(
@@ -615,3 +642,8 @@ class TransformConfig:
             and self.parametric_umap_batch_size < 1
         ):
             raise ValueError("parametric_umap_batch_size must be >= 1 when provided")
+        if self.skip_umap and self.manifold_kind != "umap":
+            raise ValueError(
+                f"skip_umap=True has no manifold; manifold_kind={self.manifold_kind!r} "
+                "contradicts it"
+            )

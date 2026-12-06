@@ -50,6 +50,14 @@ class KbOutFitProvenance:
     """Class view the fit's agreement metrics scored against (:mod:`pelinker.kb.classes`)."""
     class_kb_sha256: str | None = None
     """Content hash of the pairs KB that view was computed from."""
+    predict_mode: str | None = None
+    manifold_kind: str | None = None
+    """``umap`` or ``parametric``; ``None`` when ``skip_umap`` (no manifold)."""
+    skip_umap: bool | None = None
+    """True when HDBSCAN clustered the PCA output directly."""
+    pca_components: int | None = None
+    umap_dim: int | None = None
+    """UMAP output dimension; ``0`` when ``skip_umap``."""
 
 
 def kb_slug_from_config(kb_config: KBConfig | None, *, fallback: str = "kb") -> str:
@@ -373,6 +381,17 @@ def build_kb_out_catalog(
         fit_prov["class_view"] = fit_provenance.class_view
     if fit_provenance.class_kb_sha256 is not None:
         fit_prov["class_kb_sha256"] = fit_provenance.class_kb_sha256
+    if fit_provenance.predict_mode is not None:
+        fit_prov["predict_mode"] = fit_provenance.predict_mode
+    if fit_provenance.skip_umap is not None:
+        fit_prov["skip_umap"] = bool(fit_provenance.skip_umap)
+        fit_prov["manifold_kind"] = fit_provenance.manifold_kind
+    elif fit_provenance.manifold_kind is not None:
+        fit_prov["manifold_kind"] = fit_provenance.manifold_kind
+    if fit_provenance.pca_components is not None:
+        fit_prov["pca_components"] = int(fit_provenance.pca_components)
+    if fit_provenance.umap_dim is not None:
+        fit_prov["umap_dim"] = int(fit_provenance.umap_dim)
 
     return {
         "schema": KB_OUT_SCHEMA,

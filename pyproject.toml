@@ -22,10 +22,9 @@ dependencies = [
   "seaborn>=0.13.2,<0.14",
   "sentence-transformers>=5.6,<6",
   "spacy>=3.7.5,<4",
-  "tf-keras>=2.16.0",
   "torch>=2.13.0",
   "transformers>=5.5.0,<6",
-  "umap-learn[parametric-umap]>=0.5.11",
+  "umap-learn>=0.5.11",
   "uvicorn>=0.42.0",
   "wordfreq>=3.1.1"
 ]
@@ -73,6 +72,11 @@ gpu-cu12 = [
 gpu-cu13 = [
   "cupy-cuda13x[ctk]>=14.2.0",
   "torch>=2.13.0"
+]
+parametric = [
+  # ParametricUMAP (manifold_kind="parametric") only; standard UMAP needs no TensorFlow.
+  "tf-keras>=2.16.0",
+  "umap-learn[parametric-umap]>=0.5.11"
 ]
 preprocess = [
   # KB regeneration only (run/preprocessing/extract_properties_*.py); the linker never

@@ -24,7 +24,11 @@ from rich.console import Console
 from rich.table import Table
 
 from pelinker.search.grid_solver import pooled_min_cluster_size_from_metrics_dfs
-from pelinker.core.config import ClusteringOptimizationConfig, TransformConfig
+from pelinker.core.config import (
+    SKIPPED_UMAP_DIM,
+    ClusteringOptimizationConfig,
+    TransformConfig,
+)
 from pelinker.search.grid_export import grid_export_rows_from_report
 from pelinker.search.model_selection.artifacts import (
     merge_new_frames_into_per_sample_grid_csv,
@@ -213,6 +217,7 @@ def run_scale_curve(
     rungs: tuple[int, ...] | str = DEFAULT_RUNGS,
     pca_components: int = 100,
     umap_dim: int = 8,
+    skip_umap: bool = False,
     umap_n_neighbors: int | None = None,
     cluster_viz_method: str = "pca",
     min_class_size: int = 20,
@@ -241,6 +246,9 @@ def run_scale_curve(
 
     Writes ``scale_curve.json`` (consumable by ``pelinker-fit scale_curve_path=…``),
     a log-log figure, and per-sample grid rows under ``report_path``.
+
+    With ``skip_umap`` HDBSCAN clusters the PCA output directly and ``scale_curve.json``
+    records ``umap_dim=0`` and ``skip_umap=true``.
 
     Returns the fitted curve, or ``None`` when too few rungs survived to fit one.
     """
@@ -299,11 +307,14 @@ def run_scale_curve(
             f"[red]cluster_viz_method must be 'pca' or 'umap', got {cluster_viz_method!r}[/red]"
         )
         return None
+    if skip_umap:
+        umap_dim = SKIPPED_UMAP_DIM
     transform_config = TransformConfig(
         pca_components=pca_components,
         umap_components=umap_dim,
+        skip_umap=skip_umap,
         umap_n_neighbors=umap_n_neighbors,
-        cluster_viz_components=min(3, umap_dim),
+        cluster_viz_components=min(3, pca_components if skip_umap else umap_dim),
         cluster_viz_method=cast(Literal["pca", "umap"], viz_method),
         pca_seed=pca_seed,
         umap_seed=umap_seed,
@@ -390,6 +401,7 @@ def run_scale_curve(
         "n_rows_available": int(n_available),
         "pca_components": int(pca_components),
         "umap_dim": int(umap_dim),
+        "skip_umap": bool(skip_umap),
         "umap_n_neighbors": (
             None if umap_n_neighbors is None else int(umap_n_neighbors)
         ),

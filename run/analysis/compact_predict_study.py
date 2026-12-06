@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Compare legacy vs compact predict paths (ParametricUMAP + MLP) for quality/size gates.
+"""Compare legacy vs compact predict paths (manifold + MLP) for quality/size gates.
 
 Arms
 ----
 A legacy:       standard UMAP + HDBSCAN approximate_predict
-B compact:      ParametricUMAP + MLP (shipped)
+B compact:      ParametricUMAP + MLP (``manifold_kind='parametric'``, opt-in)
 C iso-manifold: ParametricUMAP + HDBSCAN approximate_predict
-D iso-head:     standard UMAP + MLP
+D iso-head:     standard UMAP + MLP (the ``predict_mode='compact'`` default)
 E linear:       ParametricUMAP + LinearSVC (underfit control)
 
 Gates compare **entity-id** decisions (majority-vote cluster→entity on train) vs arm A
-on non-noise holdout rows. Prefer a real mention parquet over synthetic blobs.
+on non-noise holdout rows; ``summary.json`` gates arm B, the ParametricUMAP option.
+Prefer a real mention parquet over synthetic blobs.
 
 Example
 -------

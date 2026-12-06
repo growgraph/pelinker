@@ -9,6 +9,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Baselines `weak_clf`, `kmeans`, `agglomerative` (linker's PCA / clustering space) and
+  `kb_label_merge` in `pelinker.eval.baselines` and `run_baselines.py`, each with a uniform
+  `MentionGrouping`; a partition regime (`evaluate_partition`, `--regimes`, `--reference`)
+  for every system, and `embed_spans` for span vectors from the linker's windows.
+- `skip_umap` (`TransformConfig`, `pelinker-fit skip_umap=`, `--skip-umap` on
+  `pelinker-dim-selection`, `pelinker-model-selection`, `pelinker-scale-curve`): HDBSCAN
+  clusters the PCA output directly; outputs record `skip_umap: true` and `umap_dim: 0`.
+- `pelinker/kb/pair_pool.py`: pools candidate relation pairs from several sources (pairs,
+  groupings or per-mention assignments), assigns seeded dev/report halves, and exports a
+  source-blind adjudication sheet with a separate key.
+- `parent_entity_id` (direct `rdfs:subPropertyOf` parents, `|`-joined) in the RO
+  extraction; `extract_properties_ro.py` takes `--owl-path` / `--output-path`, and keeps
+  declared inverses again under pandas' string dtype.
+- `data/derived/properties.synthesis.2.parents.csv` (`run/preprocessing/derive_parents.py`):
+  the KB's parents, plus RO ancestors outside the KB, in a side table; the pairs KB is
+  unchanged. `pelinker.kb.parents` reads it (`load_parents`, `ancestors`, `in_subsumption`).
+- `run/analysis/revision_curve.py`: HDBSCAN over a `min_cluster_size` grid on one fixed
+  embedding, with merges, splits, direction mixing and polarity violations per size
+  (`pelinker/clustering/revision.py`) and the cluster labels at every size.
+- `pelinker.__version__`. The server reports it as the OpenAPI version, and `/info` adds
+  `package_version` and `artifact` (path, `sha256`, `size_bytes` of the loaded `.gz`).
+- Linker artifacts carry a format version (`LINKER_FORMAT_VERSION`, `Linker.format_version`,
+  `/info` `artifact.format_version`). An unstamped artifact loads as version 0; a newer one
+  is refused with `UnsupportedLinkerFormatError`.
 - `run/loop.embed.kb.corpus.sh --encoder-batch-size N` (default 100).
 - Weak labels get three sense rules, declared in curated data and carried by the pairs KB.
   `data/curated/epistemic.csv` (`is_epistemic`) drops a mention of a verb that also means
@@ -228,6 +252,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- TensorFlow and `tf-keras` moved from the core dependencies to the `parametric` extra
+  (`pelinker[parametric]`). `manifold_kind="parametric"`, or loading an artifact with a
+  ParametricUMAP, without it raises `ParametricUMAPUnavailableError` naming the extra.
+- `predict_mode=compact` runs on standard UMAP (`transform` on new points) plus the MLP
+  entity head; ParametricUMAP is opt-in with `manifold_kind=parametric` (new `pelinker-fit`
+  override). Saved ParametricUMAP models still load (with the `parametric` extra).
 - `correlated with` (RO.0002610) is marked symmetric in `data/curated/symmetric.csv`,
   as its children `positively` / `negatively correlated with` are; the pairs KB is
   re-derived. A mention of it now reads `symmetric` under every class view.

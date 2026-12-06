@@ -17,6 +17,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
+import numpy as np
+
 from pelinker.core.onto import MentionCandidate
 from pelinker.model import RowDecision, Linker
 
@@ -109,6 +111,31 @@ def link_spans(
                 entity_id=_decided_entity(decision, threshold),
             )
         )
+    return out
+
+
+def embed_spans(
+    linker: Linker,
+    text: str,
+    spans: Sequence[tuple[int, int]],
+    *,
+    use_gpu: bool = False,
+    max_length: int | None = None,
+) -> list[np.ndarray | None]:
+    """The fused vector of the window each span is read from, as in :func:`link_spans`.
+
+    ``None`` for a span no window touches. Lets another model decide on exactly the
+    vector the linker would have decided on.
+    """
+    if not spans:
+        return []
+    embeddings, mentions = linker.encode_windows([text], max_length, use_gpu=use_gpu)
+    windows, rows = _windows_of_first_text(mentions)
+    matrix = None if embeddings is None else embeddings.detach().cpu().numpy()
+    out: list[np.ndarray | None] = []
+    for a, b in spans:
+        idx, _ = match_window(a, b, windows)
+        out.append(None if idx is None or matrix is None else matrix[rows[idx]])
     return out
 
 

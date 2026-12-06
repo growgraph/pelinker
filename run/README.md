@@ -19,11 +19,13 @@ run/
 │   ├── extract_properties_go.py    # Extract from the GO-CAMs ontology
 │   ├── extract_properties_ro.py    # Extract from the Relations Ontology
 │   ├── merge_properties.py         # Merge properties from all sources
-│   └── derive_inverse_pairs.py     # Link converse pairs, elect a canonical member
+│   ├── derive_inverse_pairs.py     # Link converse pairs, elect a canonical member
+│   └── derive_parents.py           # rdfs:subPropertyOf side table beside the pairs KB
 ├── analysis/                    # Embedding quality, stability & OOV diagnostics
 │   ├── cluster_stability.py        # Cluster assignment stability across draws
-│   ├── compact_predict_study.py    # Legacy vs ParametricUMAP+MLP quality/size gates
+│   ├── compact_predict_study.py    # Legacy vs compact (manifold + MLP) quality/size gates
 │   ├── direction_diagnostic.py     # Where voice/direction is lost (encoder vs supervision)
+│   ├── revision_curve.py           # Merges / splits / direction mixing per min_cluster_size
 │   ├── weak_label_check.py         # Acceptance check for stage-(A) weak labels
 │   ├── oov_analysis.py             # Fit report + OOV mention dump → PDF figures
 │   ├── replot_fit.py               # Re-render figures from an existing fit report
@@ -33,7 +35,7 @@ run/
     ├── audit_sample.py             # Sample soundness + KB coverage, after every batch
     ├── annotate_llm.py             # LLM pre-annotation of predicate mentions
     ├── gold_review_sheet.py        # Review TSV round trip + Cohen's κ
-    ├── run_baselines.py            # Lexical / encoder / LLM / linker, one harness
+    ├── run_baselines.py            # Linker + reference, embedding and KB-only baselines
     ├── dataset_stats.py            # Corpus, KB, fit-report and gold statistics
     └── prompts/                    # Annotation prompt templates
 ```
@@ -60,8 +62,11 @@ Extracts property definitions from the Gene Ontology (GO) Causal Activity Models
 Extracts property definitions from the Relations Ontology (RO).
 
 - **Input**: `data/raw/ro.owl` (OWL format ontology file)
-- **Output**: `data/derived/properties.ro.csv` - Extracted properties with entity IDs, labels, descriptions, declared `inverse_entity_id` and `is_symmetric`
-- **Process**: Parses the RO OWL file and extracts object properties with their labels and descriptions. A property is symmetric when RO declares `owl:SymmetricProperty` or defines it by the chain `inverse(P) ∘ P`
+- **Output**: `data/derived/properties.ro.csv` - Extracted properties with entity IDs, labels, descriptions, declared `inverse_entity_id`, `is_symmetric` and `parent_entity_id`
+- **Process**: Parses the RO OWL file and extracts object properties with their labels and descriptions. A property is symmetric when RO declares `owl:SymmetricProperty` or defines it by the chain `inverse(P) ∘ P`. `parent_entity_id` lists every direct named `rdfs:subPropertyOf` parent, sorted and `|`-joined (`owl:topObjectProperty` and anonymous parents are skipped)
+- **Options**: `--owl-path`, `--output-path` (defaults: the paths above)
+- The committed `properties.ro.csv` predates `parent_entity_id`; to feed
+  `derive_parents.py`, write the extraction to a scratch path with `--output-path`
 
 ### `merge_properties.py`
 
@@ -130,6 +135,27 @@ uv run python run/preprocessing/derive_inverse_pairs.py \
   --epistemic-csv data/curated/epistemic.csv \
   --idiom-prep-csv data/curated/idiom_prep.csv \
   --read-as-csv data/curated/read_as.csv
+```
+
+### `derive_parents.py`
+
+Writes the KB's `rdfs:subPropertyOf` hierarchy to a side table beside the pairs KB, which
+it only reads, so a change of parents never touches the pairs KB.
+
+- **Inputs**: the pairs KB (`--kb-csv-path`, only `entity_id` is read) and an RO extraction
+  carrying `parent_entity_id` (`--ro-csv-path`, required)
+- **Output**: `data/derived/properties.synthesis.2.parents.csv` with
+  `entity_id,parent_entity_id,in_kb`: every KB entry in KB order (empty `parent_entity_id`
+  when it has none), then every RO ancestor outside the KB, so the closure between KB
+  relations stays intact
+- **Readers**: `pelinker.kb.parents` (`load_parents`, `ancestors`, `in_subsumption`), for
+  corroborating a merge of two relations as subsumption in scoring. The derivation, class
+  views and fit never read it.
+
+```bash
+uv run --with 'rdflib>=7.0' python run/preprocessing/extract_properties_ro.py \
+  --output-path <scratch>/properties.ro.csv
+uv run python run/preprocessing/derive_parents.py --ro-csv-path <scratch>/properties.ro.csv
 ```
 
 ## Gold evaluation (`eval/`)
@@ -260,7 +286,9 @@ Hydra’s **`hydra.output_subdir`** defaults to **`null`** here (no `.hydra` fol
 | `pipeline` | `embed_only` | Which stages run: `embed_only`, `fit_only`, `both`, `auto`. |
 | `pca_components` | *(unset)* | PCA dimensionality before UMAP; unset takes `selection_report`'s value, else 100. |
 | `umap_dim` | *(unset)* | UMAP output dimension for clustering; unset takes `selection_report`'s value, else 8. |
-| `predict_mode` | `compact` | `compact` (ParametricUMAP + MLP entity head) or `legacy` (UMAP + HDBSCAN `approximate_predict`). |
+| `predict_mode` | `compact` | `compact` (manifold + MLP entity head distilled from the HDBSCAN clusters) or `legacy` (manifold + HDBSCAN `approximate_predict`). The fit clusters with HDBSCAN either way. |
+| `manifold_kind` | *(unset)* | `umap` (standard UMAP; new points go through `transform`) or `parametric` (ParametricUMAP, `compact` only, opt-in). Unset is `umap`; never taken from `selection_report` (a mismatch with the search's manifold is warned about). |
+| `skip_umap` | *(unset)* | `true` clusters the PCA output directly, with no UMAP stage; both predict modes then run in PCA space. Unset takes `selection_report`'s value, else `false`. Recorded in `linker_fit.kb_out.json` under `provenance.fit` (`skip_umap`, `umap_dim: 0`). |
 | `screener_kind` | `lda` | Negative screener: `lda` or `svm`; persisted on the artifact. |
 | `projection_enabled` | `true` | When false, skip the 3D manifold OOV score model, removing that predict-time gate. |
 | `model_types` / `layers_specs` | *(unset)* | Per-parquet backbone and layers when fusing several parquets; length 1 broadcasts. Unset, the scalars apply unless the parquet stem matches `..._<model>_<layers>`. |
@@ -278,7 +306,7 @@ Hydra’s **`hydra.output_subdir`** defaults to **`null`** here (no `.hydra` fol
 | **`class_view`** | `reldir` | Classes the fit's ARI and catalog composition use (`pelinker/kb/classes.py`): `raw` (matched label), `rel` (canonical relation) or `reldir` (canonical relation + direction). `rel` / `reldir` need the pairs KB; `raw` reproduces earlier fits. See [Class views](#class-views). |
 | `class_kb_path` | `kb_path` | Pairs KB the class view is computed from. |
 | `min_cluster_size` | *(unset)* | HDBSCAN `min_cluster_size`. Omit to take it from `selection_report`, else `scale_curve_path`, else `20`. An explicit value always wins; the origin is recorded in the fit report under `min_cluster_size_provenance`. |
-| **`selection_report`** | *(unset)* | `selected_hyperparameters.json` (or the report dir holding it) from `pelinker-model-selection` / `pelinker-dim-selection`. Fills in `pca_components`, `umap_dim`, `umap_n_neighbors`, `min_cluster_size` when those are not set here — so the search's winner reaches the fit instead of being retyped. |
+| **`selection_report`** | *(unset)* | `selected_hyperparameters.json` (or the report dir holding it) from `pelinker-model-selection` / `pelinker-dim-selection`. Fills in `pca_components`, `umap_dim`, `umap_n_neighbors`, `skip_umap`, `min_cluster_size` when those are not set here — so the search's winner reaches the fit instead of being retyped. |
 | **`scale_curve_path`** | *(unset)* | `scale_curve.json` from `pelinker-scale-curve`. When set (and `min_cluster_size` is not), the hyperparameter is extrapolated to this fit's realized manifold row count rather than transferred verbatim from the selection sample size. |
 | `umap_n_neighbors` | *(unset)* | UMAP `n_neighbors`; omit for the library default (15). Scale-dependent — 15 neighbours describe very different neighbourhoods at 10k and 2M rows. |
 | `entity_head_holdout_fraction` | `0.15` | Rows withheld from entity-head training to measure distillation fidelity. `0.0` trains on every row and skips the measurement (reproduces pre-fidelity artifacts). |
@@ -450,16 +478,16 @@ Measures the quality of embeddings obtained from stage (A) by evaluating cluster
 
 ### `compact_predict_study.py`
 
-Compares **legacy** (UMAP + HDBSCAN `approximate_predict`) vs **compact** (ParametricUMAP + MLP entity head) on one embeddings parquet before trusting the production compact default.
+Compares **legacy** (UMAP + HDBSCAN `approximate_predict`) vs **compact** (manifold + MLP entity head) on one embeddings parquet.
 
-- **Arms**: A legacy, B compact (shipped), C iso-manifold, D iso-head, E LinearSVC underfit control
+- **Arms**: A legacy, B compact on ParametricUMAP (`manifold_kind=parametric`, opt-in), C iso-manifold, D iso-head (standard UMAP + MLP, the compact default), E LinearSVC underfit control. `summary.json` gates B.
 - **Gates**: entity-id agreement vs A ≥ 0.95, emit-rate within ±10%, size ≤ 15 MB or ≥5× smaller, latency ≤ 1.5× A
 - **Split**: 65/15/20 train/tune/holdout, **grouped by `pmid`** via `pelinker.linker.distillation.grouped_holdout_split`. It was a plain row shuffle before, which put mentions of the same document on both sides and made every agreement number optimistic.
 - **Outputs**: `arms.csv`, `summary.json` with explicit pass/fail under `--report-dir`
 - **Example**: `uv run python run/analysis/compact_predict_study.py --embeddings-parquet … --report-dir …`
 - **Run it before trusting `predict_mode=compact` on your data.** The arms are built so a
   failure is attributable: C and D vary the manifold and the head one at a time, so a gap
-  between the shipped compact path and legacy can be charged to the ParametricUMAP manifold
+  between a compact path and legacy can be charged to the ParametricUMAP manifold
   or to the MLP entity head rather than to "compact mode" as a whole, and E is an underfit
   control that should *not* pass. Reports land under `--report-dir`, which is gitignored —
   keep the numbers with the measurement writeup, not in this repo.
@@ -496,6 +524,7 @@ After model selection picks a winning embedding combo, search **`(pca_components
 - **Purpose**: Choose robust PCA and UMAP dimensions for the transform pipeline (defaults today: 100 and 8)
 - **Input**: One mention-level parquet (`--input-parquet`); model/layer parsed from the filename (or `--model` / `--layer`)
 - **Search**: Coarse grid (default PCA `40,80,120,180` × UMAP `4,6,8,12`), then optional local refine around the winner (`--refine` / `--no-refine`)
+- **UMAP ablation**: `--skip-umap` clusters the PCA output directly and searches PCA only (`--umap-grid` is ignored). Every output records `umap_dim=0`, and `selected_hyperparameters.json` carries `skip_umap: true`, which `pelinker-fit` adopts. The same flag exists on `pelinker-model-selection` (`--umap-dim` ignored; the run config records `umap_dim: 0`, `skip_umap: true`) and `pelinker-scale-curve` (`scale_curve.json` records the same)
 - **Sampling**: same mention-frame load as model selection / fit — optional `--drop-rare-entities`, `--max-mentions-per-entity`, then `--clustering-sample-rows` (omit = all loaded rows)
 - **Outputs** (under `--report-path`):
   - `dim_selection.results.csv` — per-cell mean DBCV / ARI / `outer_score` / pooled MCS
@@ -584,6 +613,36 @@ uv run python run/analysis/cluster_stability.py \
 The input comes from `pelinker-dim-selection --persist-labels` (off by default). Writes
 `stability_summary.json`, `stability_pairs.csv` and `stability_per_cluster.csv`; optional
 `--jaccard-floor` (0.5) sets what counts as the same cluster across draws.
+
+### `revision_curve.py`
+
+Fits the clustering embedding once (PCA → UMAP, or PCA alone with `--skip-umap`) on one
+selection draw and runs HDBSCAN at every `min_cluster_size` of the grid on those fixed
+coordinates. Per size it counts, against the KB's relations:
+- **merges**: clusters holding two or more relations as components;
+- **splits**: a `(relation, direction)` class spread over two or more clusters;
+- **direction mixing**: a cluster holding both directions of one relation;
+- **polarity violations**: merges of relations declared opposite in `--polarity-pairs`
+  (CSV with `label`, `opposite_label`). The KB carries no polarity, so without that file
+  the count is reported as unavailable.
+
+A relation is a component of a cluster when it passes `--min-mentions` (5), `--min-within`
+(0.10, its share of the cluster) and `--min-capture` (0.10, the cluster's share of its
+clustered mentions). Splits use the mention and capture floors only. Sampling, transform
+and grid options match `pelinker-dim-selection`.
+
+```bash
+uv run python run/analysis/revision_curve.py \
+  --input-parquet <workdir>/res_pubmedbert_2.parquet \
+  --class-kb-path data/derived/properties.synthesis.2.pairs.csv \
+  --pca-components 22 --umap-dim 3 --umap-seed 13 \
+  --report-dir <workdir>/revision-curve
+```
+
+Writes `revision_curve.csv` (one row per size), `revision_events.csv` (one row per event),
+`revision_curve.json`, and `revision_grid_labels.parquet`: the cluster of every mention
+`(pmid, itext, a_abs, b_abs)` at every grid size, where `--persist-labels` keeps only the
+chosen size.
 
 ### `weak_label_check.py`
 

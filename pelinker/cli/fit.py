@@ -16,6 +16,7 @@ from pelinker.core.config import (
     KBConfig,
     LinkerFitConfig,
     DistillationGateConfig,
+    ManifoldKind,
     ManifoldOovScreenerConfig,
     NegativeScreenerConfig,
     TransformConfig,
@@ -43,6 +44,7 @@ from pelinker.reports.paths import (
 )
 from pelinker.core.onto import NEGATIVE_LABEL
 from pelinker.core.paths import expand_config_path
+from pelinker.search.selected_hyperparameters import SelectedHyperparameters
 
 logger = logging.getLogger(__name__)
 
@@ -71,9 +73,11 @@ class FitCliConfig:
     """``selected_hyperparameters.json`` (or the report dir containing it) from
     ``pelinker-model-selection`` / ``pelinker-dim-selection``.
 
-    Fills in ``pca_components``, ``umap_dim``, ``umap_n_neighbors`` and
+    Fills in ``pca_components``, ``umap_dim``, ``umap_n_neighbors``, ``skip_umap`` and
     ``min_cluster_size`` when those are not set explicitly here. Explicit overrides always
-    win, and any disagreement is logged rather than silently resolved."""
+    win, and any disagreement is logged rather than silently resolved. The manifold is
+    never taken from the report (ParametricUMAP stays an explicit opt-in); a mismatch is
+    warned about."""
     pca_components: int | None = None
     """PCA components; omit to take the selection report's value, else 100."""
     umap_dim: int | None = None
@@ -81,6 +85,12 @@ class FitCliConfig:
     umap_n_neighbors: int | None = None
     """UMAP ``n_neighbors``; omit for the library default (15). Scale-dependent — see
     ``pelinker-scale-curve`` when the fit N differs markedly from the selection N."""
+    manifold_kind: str | None = None
+    """``umap`` (standard UMAP) or ``parametric`` (ParametricUMAP, ``compact`` only);
+    omit for ``umap``. Never taken from ``selection_report``."""
+    skip_umap: bool | None = None
+    """Cluster the PCA output directly (no UMAP stage); omit to take the selection
+    report's value, else ``false``."""
     cluster_viz_method: str = "pca"
     drop_rare_entities: bool = False
     min_mentions_per_entity: int = 20
@@ -151,7 +161,8 @@ class FitCliConfig:
     # ``..._<model>_<layers>`` (see ``_parse_embedding_parquet_stem``).
     model_types: list[str] | None = None
     layers_specs: list[str] | None = None
-    # Compact = ParametricUMAP + MLP entity head (default). Legacy = UMAP + HDBSCAN predict.
+    # Compact = manifold + MLP entity head distilled from HDBSCAN (default).
+    # Legacy = manifold + HDBSCAN approximate_predict.
     predict_mode: str = "compact"
     entity_head_hidden_layers: list[int] | None = None
     """MLP hidden sizes for compact mode; default ``[256, 128, 128]`` when omitted."""
@@ -188,6 +199,14 @@ class FitCliConfig:
         if self.predict_mode not in ("compact", "legacy"):
             raise ValueError(
                 f"predict_mode must be 'compact' or 'legacy', got {self.predict_mode!r}"
+            )
+        if self.manifold_kind is not None and self.manifold_kind not in (
+            "umap",
+            "parametric",
+        ):
+            raise ValueError(
+                "manifold_kind must be 'umap' or 'parametric', "
+                f"got {self.manifold_kind!r}"
             )
         if self.parametric_umap_n_training_epochs < 1:
             raise ValueError("parametric_umap_n_training_epochs must be >= 1")
@@ -531,6 +550,8 @@ class _ResolvedSelection:
     umap_dim: int
     umap_n_neighbors: int | None
     min_cluster_size: int | None
+    manifold_kind: ManifoldKind = "umap"
+    skip_umap: bool = False
 
 
 def _resolve_selection_hyperparameters(cfg: FitCliConfig) -> _ResolvedSelection:
@@ -550,7 +571,7 @@ def _resolve_selection_hyperparameters(cfg: FitCliConfig) -> _ResolvedSelection:
         selected = load_selected_hyperparameters(path)
         logger.info(
             "Loaded selection report from %s (%s: %s/%s, pca=%d, umap=%d, mcs=%d, "
-            "manifold=%s, N=%s)",
+            "manifold=%s, skip_umap=%s, N=%s)",
             path,
             selected.source,
             selected.model,
@@ -559,20 +580,9 @@ def _resolve_selection_hyperparameters(cfg: FitCliConfig) -> _ResolvedSelection:
             selected.umap_dim,
             selected.min_cluster_size,
             selected.manifold_kind,
+            selected.skip_umap,
             selected.n_rows_realized,
         )
-        implied = "parametric" if cfg.predict_mode == "compact" else "umap"
-        if selected.manifold_kind != implied:
-            logger.warning(
-                "Selection ran on manifold_kind=%r but predict_mode=%r implies %r. "
-                "min_cluster_size=%d was chosen on different coordinates than this fit "
-                "will use; re-run the search with --manifold-kind %s to align them.",
-                selected.manifold_kind,
-                cfg.predict_mode,
-                implied,
-                selected.min_cluster_size,
-                implied,
-            )
 
         if selected.effective_class_view != cfg.class_view:
             logger.warning(
@@ -599,6 +609,20 @@ def _resolve_selection_hyperparameters(cfg: FitCliConfig) -> _ResolvedSelection:
             return from_report
         return fallback
 
+    skip_umap = bool(
+        _pick(
+            "skip_umap",
+            cfg.skip_umap,
+            None if selected is None else selected.skip_umap,
+            False,
+        )
+    )
+    manifold_kind = _resolve_manifold_kind(cfg)
+    if selected is not None:
+        _warn_on_coordinate_mismatch(
+            selected, manifold_kind=manifold_kind, skip_umap=skip_umap
+        )
+
     return _ResolvedSelection(
         pca_components=_pick(
             "pca_components",
@@ -609,7 +633,8 @@ def _resolve_selection_hyperparameters(cfg: FitCliConfig) -> _ResolvedSelection:
         umap_dim=_pick(
             "umap_dim",
             cfg.umap_dim,
-            None if selected is None else selected.umap_dim,
+            # A skip_umap search records umap_dim=0: no UMAP dimension to transfer.
+            None if selected is None or selected.skip_umap else selected.umap_dim,
             DEFAULT_UMAP_DIM,
         ),
         umap_n_neighbors=_pick(
@@ -624,6 +649,47 @@ def _resolve_selection_hyperparameters(cfg: FitCliConfig) -> _ResolvedSelection:
             None if selected is None else selected.min_cluster_size,
             None,
         ),
+        manifold_kind=manifold_kind,
+        skip_umap=skip_umap,
+    )
+
+
+def _resolve_manifold_kind(cfg: FitCliConfig) -> ManifoldKind:
+    """The explicit value, else standard UMAP.
+
+    ParametricUMAP is opt-in on the fit itself: a search run on it does not switch the fit
+    over, since a compact head on ParametricUMAP can lose agreement with its HDBSCAN
+    teacher. The coordinate mismatch is warned about instead.
+    """
+    if cfg.manifold_kind is None:
+        return "umap"
+    return _as_manifold_kind(cfg.manifold_kind)
+
+
+def _as_manifold_kind(value: str) -> ManifoldKind:
+    if value == "umap":
+        return "umap"
+    if value == "parametric":
+        return "parametric"
+    raise ValueError(f"manifold_kind must be 'umap' or 'parametric', got {value!r}")
+
+
+def _warn_on_coordinate_mismatch(
+    selected: SelectedHyperparameters, *, manifold_kind: str, skip_umap: bool
+) -> None:
+    """Warn when ``min_cluster_size`` was chosen in other coordinates than the fit's."""
+    search_space = "pca" if selected.skip_umap else selected.manifold_kind
+    fit_space = "pca" if skip_umap else manifold_kind
+    if search_space == fit_space:
+        return
+    logger.warning(
+        "Selection clustered in %r coordinates but this fit clusters in %r. "
+        "min_cluster_size=%d was chosen on different coordinates than this fit will "
+        "use; re-run the search with the same --manifold-kind / --skip-umap to align "
+        "them.",
+        search_space,
+        fit_space,
+        selected.min_cluster_size,
     )
 
 
@@ -857,6 +923,8 @@ def fit(cfg: FitCliConfig) -> None:
         pca_components=resolved.pca_components,
         umap_components=resolved.umap_dim,
         umap_n_neighbors=resolved.umap_n_neighbors,
+        manifold_kind=resolved.manifold_kind,
+        skip_umap=resolved.skip_umap,
         cluster_viz_method=cfg.cluster_viz_method,
         pca_seed=cfg.pca_seed,
         umap_seed=cfg.umap_seed,

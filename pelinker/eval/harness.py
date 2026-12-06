@@ -1,6 +1,6 @@
 """One scoring path for the linker and every baseline, over gold-annotated documents.
 
-Two regimes, deliberately separated:
+Three regimes, deliberately separated:
 
 - **End-to-end** — the system proposes spans *and* ids on raw text; scored with
   :func:`pelinker.kb.ground_truth.score_predictions_against_ground_truth` (span
@@ -8,6 +8,9 @@ Two regimes, deliberately separated:
 - **Linking-only** — gold spans are given and the system only assigns an id per span.
   This isolates the discriminative comparison from span proposal, which for the linker
   (and the reference baselines) is lemma matching either way.
+- **Partition** — gold spans are given and the system's answers are read as a partition
+  of them, scored against the gold classes under a reference inventory
+  (:func:`evaluate_partition`).
 
 Every evaluation records wall-clock time and document count, so runtime tables come from
 the same run as the quality numbers.
@@ -21,6 +24,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Sequence
 
+from pelinker.eval.partition import gold_classes, partition_scores
+from pelinker.eval.reference import Granularity, Reference
 from pelinker.kb.ground_truth import (
     GroundTruthScore,
     GtSpan,
@@ -213,4 +218,46 @@ def evaluate_linking_only(
         n_docs=len(docs),
         wall_seconds=wall,
         score=score.to_jsonable(),
+    )
+
+
+def evaluate_partition(
+    link_fn: LinkFn,
+    docs: Sequence[GoldDoc],
+    *,
+    system: str,
+    reference: Reference,
+    granularity: Granularity = "relation",
+    abstain_as_singleton: bool = True,
+) -> EvalRun:
+    """Score the partition ``link_fn`` induces on the labelled gold spans (R1).
+
+    ``link_fn`` returns whatever the system groups mentions by — a KB id, a minted
+    cluster id or a baseline's group id — and ``None`` to abstain. Gold is folded into
+    ``reference`` at ``granularity`` (:func:`~pelinker.eval.partition.gold_classes`);
+    predictions are scored as emitted (:func:`~pelinker.eval.partition.partition_scores`).
+    """
+    spans = [
+        (doc, span) for doc in docs for span in doc.spans if span.entity_id is not None
+    ]
+    if not spans:
+        raise ValueError("no labelled gold spans to score")
+    gold = gold_classes([span for _, span in spans], reference, granularity=granularity)
+    t0 = time.perf_counter()
+    predicted = [link_fn(doc.text, span.a, span.b) for doc, span in spans]
+    wall = time.perf_counter() - t0
+    scores = partition_scores(
+        gold, predicted, abstain_as_singleton=abstain_as_singleton
+    )
+    return EvalRun(
+        system=system,
+        regime=f"partition:{reference.name}:{granularity}",
+        n_docs=len(docs),
+        wall_seconds=wall,
+        score={
+            "reference": reference.name,
+            "granularity": granularity,
+            "abstain_as_singleton": abstain_as_singleton,
+            **scores.to_jsonable(),
+        },
     )

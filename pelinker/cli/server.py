@@ -1,5 +1,6 @@
 from __future__ import annotations
 from fastapi.staticfiles import StaticFiles
+import hashlib
 import logging
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field
@@ -20,8 +21,13 @@ from omegaconf import OmegaConf
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.middleware.gzip import GZipMiddleware
 
+from pelinker import __version__
 from pelinker.core.config import EmbeddingModelMetadata, KBConfig
-from pelinker.model import DEFAULT_CLUSTER_MEMBERSHIP_THRESHOLD, Linker
+from pelinker.model import (
+    DEFAULT_CLUSTER_MEMBERSHIP_THRESHOLD,
+    Linker,
+    _linker_artifact_gz_path,
+)
 from pelinker.core.onto import MAX_LENGTH
 
 logger = logging.getLogger(__name__)
@@ -82,6 +88,28 @@ class LinkDebugRequest(_LinkTextsBody):
     kb_validation: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class ArtifactIdentity:
+    """The ``.gz`` file the linker was loaded from, identified by its content, and the
+    artifact format version it was written in (``0``: written before stamping)."""
+
+    path: str
+    sha256: str
+    size_bytes: int
+    format_version: int
+
+    @classmethod
+    def of_file(cls, path: Path, *, format_version: int) -> ArtifactIdentity:
+        with path.open("rb") as fh:
+            digest = hashlib.file_digest(fh, "sha256").hexdigest()
+        return cls(
+            path=str(path),
+            sha256=digest,
+            size_bytes=path.stat().st_size,
+            format_version=format_version,
+        )
+
+
 class ServerState:
     def __init__(
         self,
@@ -89,10 +117,12 @@ class ServerState:
         linker: Linker,
         cfg: ServerCliConfig,
         resolved_model_path: str,
+        artifact: ArtifactIdentity,
     ) -> None:
         self.linker = linker
         self.cfg = cfg
         self.resolved_model_path = resolved_model_path
+        self.artifact = artifact
 
 
 def _resolve_model_file_spec(cfg: ServerCliConfig) -> Any:
@@ -150,6 +180,8 @@ def build_info_payload(state: ServerState) -> dict[str, Any]:
         linker.cluster_assignments.values()
     )
     return {
+        "package_version": __version__,
+        "artifact": asdict(state.artifact),
         "resolved_model_path": state.resolved_model_path,
         "embedding_metadata": _embedding_metadata_to_json(em),
         "nlp_model_name": linker.nlp_model_name,
@@ -173,16 +205,22 @@ def create_app(cfg: ServerCliConfig) -> FastAPI:
             format="%(asctime)s - %(levelname)s - %(message)s",
         )
         linker, resolved = _load_linker(cfg)
-        logger.info("Loaded linker from %s.gz", resolved)
+        artifact = ArtifactIdentity.of_file(
+            _linker_artifact_gz_path(resolved), format_version=linker.format_version
+        )
+        logger.info("Loaded linker from %s (sha256 %s)", artifact.path, artifact.sha256)
         state_holder["state"] = ServerState(
             linker=linker,
             cfg=cfg,
             resolved_model_path=resolved,
+            artifact=artifact,
         )
         yield
         state_holder["state"] = None
 
-    app = FastAPI(title="pelinker", lifespan=lifespan, docs_url=None)
+    app = FastAPI(
+        title="pelinker", version=__version__, lifespan=lifespan, docs_url=None
+    )
     app.add_middleware(GZipMiddleware, minimum_size=512)
     app.add_middleware(
         CORSMiddleware,
@@ -213,6 +251,7 @@ def create_app(cfg: ServerCliConfig) -> FastAPI:
 
     @app.get("/docs", include_in_schema=False)
     async def custom_swagger_ui():
+        assert app.openapi_url is not None  # the app never disables its schema
         return get_swagger_ui_html(
             openapi_url=app.openapi_url,
             title="Pelinker API Docs",

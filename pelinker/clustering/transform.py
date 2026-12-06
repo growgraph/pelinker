@@ -1,14 +1,16 @@
 """
 Configurable transformation pipeline for embedding reduction.
 
-Pipeline: LLM embeddings -> PCA -> UMAP/ParametricUMAP (clustering) -> HDBSCAN
-Visualization: umap_clustering -> PCA or UMAP -> plot coords
+Pipeline: LLM embeddings -> PCA -> UMAP (standard, or ParametricUMAP opt-in) -> HDBSCAN.
+With ``skip_umap`` HDBSCAN clusters the PCA output directly.
+Visualization: clustering coords -> PCA or UMAP -> plot coords
 """
 
 from __future__ import annotations
 
 import logging
 import pathlib
+import warnings
 from dataclasses import dataclass
 
 import numpy as np
@@ -18,7 +20,9 @@ from sklearn.decomposition import PCA
 from pelinker.core.config import TransformConfig
 from pelinker.core.runtime import preload_torch_before_tensorflow
 
-# ``import umap`` pulls in TensorFlow (tf-keras, for ParametricUMAP). Torch and its triton
+# ``import umap`` pulls in TensorFlow when it is installed (umap-learn's package init imports
+# ``umap.parametric_umap``), even for standard UMAP; without TensorFlow it imports fine and
+# only ParametricUMAP is unavailable. Torch and its triton
 # runtime have to be in the process first: with TensorFlow initialised first, a later
 # ``import triton.runtime`` segfaults the interpreter. This is the single place that
 # ordering is enforced — see pelinker.core.runtime.
@@ -30,6 +34,41 @@ logger = logging.getLogger(__name__)
 
 # Union type for clustering manifold (standard UMAP or ParametricUMAP).
 ClusteringManifold = umap.UMAP
+
+
+PARAMETRIC_EXTRA_HINT = (
+    "install the 'parametric' extra: pip install 'pelinker[parametric]' "
+    "(or uv sync --extra parametric)"
+)
+
+
+class ParametricUMAPUnavailableError(ImportError):
+    """ParametricUMAP was requested but TensorFlow (the ``parametric`` extra) is missing."""
+
+
+def parametric_umap_available() -> bool:
+    """Whether ``umap.parametric_umap`` imports, i.e. TensorFlow and Keras are installed."""
+    with warnings.catch_warnings():
+        # umap-learn warns before raising ImportError; the caller reports it instead.
+        warnings.simplefilter("ignore")
+        try:
+            import umap.parametric_umap  # noqa: F401
+        except ImportError:
+            return False
+    return True
+
+
+def require_parametric_umap(purpose: str) -> None:
+    """Raise :class:`ParametricUMAPUnavailableError` unless ParametricUMAP can be used.
+
+    Args:
+        purpose: What needs it, for the message (e.g. ``"manifold_kind='parametric'"``).
+    """
+    if not parametric_umap_available():
+        raise ParametricUMAPUnavailableError(
+            f"{purpose} needs ParametricUMAP, which needs TensorFlow; "
+            f"{PARAMETRIC_EXTRA_HINT}"
+        )
 
 
 def is_parametric_umap(obj: object) -> bool:
@@ -90,7 +129,12 @@ def save_clustering_manifold(
 
 
 def load_clustering_manifold(path: str | pathlib.Path) -> ClusteringManifold:
-    """Load a ParametricUMAP written by :func:`save_clustering_manifold`."""
+    """Load a ParametricUMAP written by :func:`save_clustering_manifold`.
+
+    Raises:
+        ParametricUMAPUnavailableError: TensorFlow is not installed.
+    """
+    require_parametric_umap(f"the ParametricUMAP sidecar {path}")
     from umap.parametric_umap import load_ParametricUMAP
 
     return load_ParametricUMAP(str(pathlib.Path(path)), verbose=False)
@@ -100,6 +144,7 @@ def _build_clustering_manifold(
     config: TransformConfig, *, n_neighbors: int
 ) -> ClusteringManifold:
     if config.manifold_kind == "parametric":
+        require_parametric_umap("manifold_kind='parametric'")
         from umap.parametric_umap import ParametricUMAP
 
         kwargs: dict[str, object] = {
@@ -176,6 +221,7 @@ class EmbeddingTransformer:
     Pipeline:
         1. PCA: Reduce embeddings to pca_components dimensions
         2. UMAP or ParametricUMAP: Further reduce PCA output to umap_components
+           (skipped under ``skip_umap``: the PCA output is the clustering space)
         3. Cluster viz: Reduce umap_clustering to cluster_viz_components (PCA or UMAP)
     """
 
@@ -206,6 +252,17 @@ class EmbeddingTransformer:
         if self.config.cluster_viz_method == "pca":
             return self.cluster_viz_pca is not None
         return self.cluster_viz_umap is not None
+
+    def _manifold_fitted(self) -> bool:
+        return self.config.skip_umap or self.umap is not None
+
+    def _clustering_coords(self, pca_reduced: np.ndarray) -> np.ndarray:
+        """Coordinates HDBSCAN sees: the UMAP image, or the PCA output under ``skip_umap``."""
+        if self.config.skip_umap:
+            return pca_reduced
+        if self.umap is None:
+            raise ValueError("clustering manifold is not fitted")
+        return self.umap.transform(pca_reduced)
 
     def _transform_cluster_viz(self, umap_clustering: np.ndarray) -> np.ndarray:
         if self.config.cluster_viz_method == "pca":
@@ -250,6 +307,9 @@ class EmbeddingTransformer:
         """
         if embeddings.ndim != 2:
             raise ValueError(f"embeddings must be 2D, got shape {embeddings.shape}")
+        if not self.config.skip_umap and self.config.manifold_kind == "parametric":
+            # Fail before PCA rather than after it.
+            require_parametric_umap("manifold_kind='parametric'")
 
         n_samples, n_features = embeddings.shape
 
@@ -261,19 +321,26 @@ class EmbeddingTransformer:
 
         n_neighbors = self.config.resolve_n_neighbors(n_samples)
 
-        self.umap = _build_clustering_manifold(self.config, n_neighbors=n_neighbors)
-        logger.info(
-            "Fitting clustering manifold kind=%s n_neighbors=%s n_components=%s",
-            self.config.manifold_kind,
-            n_neighbors,
-            self.config.umap_components,
-        )
-        self.umap.fit(pca_reduced)
+        if self.config.skip_umap:
+            self.umap = None
+            logger.info(
+                "skip_umap: clustering on the PCA output directly (%d components)",
+                pca_n,
+            )
+        else:
+            self.umap = _build_clustering_manifold(self.config, n_neighbors=n_neighbors)
+            logger.info(
+                "Fitting clustering manifold kind=%s n_neighbors=%s n_components=%s",
+                self.config.manifold_kind,
+                n_neighbors,
+                self.config.umap_components,
+            )
+            self.umap.fit(pca_reduced)
 
-        umap_clustering_train = self.umap.transform(pca_reduced)
+        umap_clustering_train = self._clustering_coords(pca_reduced)
         n_viz = min(
             self.config.cluster_viz_components,
-            self.config.umap_components,
+            int(umap_clustering_train.shape[1]),
             n_samples,
         )
 
@@ -311,12 +378,17 @@ class EmbeddingTransformer:
             Tuple of (umap_clustering, cluster_viz, pca_residuals, pca_mahalanobis,
             pca_spectral_entropy) arrays
             - umap_clustering: Shape (n_samples, umap_components) for clustering
+              (``pca_components`` columns under ``skip_umap``)
             - cluster_viz: Shape (n_samples, cluster_viz_components) for visualization
             - pca_residuals: Shape (n_samples,) PCA reconstruction residual norm per sample
             - pca_mahalanobis: Shape (n_samples,) Mahalanobis distance in PCA subspace
             - pca_spectral_entropy: Shape (n_samples,) Shannon entropy of normalized squared PCA coords
         """
-        if self.pca is None or self.umap is None or not self._cluster_viz_fitted():
+        if (
+            self.pca is None
+            or not self._manifold_fitted()
+            or not self._cluster_viz_fitted()
+        ):
             raise ValueError(
                 "Transformer must be fitted before transform. Call fit() first."
             )
@@ -327,7 +399,7 @@ class EmbeddingTransformer:
             self._compute_pca_metrics(embeddings_normed, pca_reduced)
         )
 
-        umap_clustering = self.umap.transform(pca_reduced)
+        umap_clustering = self._clustering_coords(pca_reduced)
         cluster_viz = self._transform_cluster_viz(umap_clustering)
 
         return (
@@ -383,11 +455,11 @@ def score_transform_artifacts(
 
     n_rows = len(df)
     if include_umap:
-        if transformer.umap is None or not transformer._cluster_viz_fitted():
+        if not transformer._manifold_fitted() or not transformer._cluster_viz_fitted():
             raise ValueError(
                 "Transformer UMAP and cluster viz must be fitted when include_umap=True."
             )
-        umap_clustering = transformer.umap.transform(pca_reduced)
+        umap_clustering = transformer._clustering_coords(pca_reduced)
         cluster_viz = transformer._transform_cluster_viz(umap_clustering)
     else:
         umap_clustering = np.empty((n_rows, 0), dtype=np.float64)

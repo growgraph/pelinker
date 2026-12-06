@@ -316,14 +316,27 @@ uv run python run/eval/run_baselines.py \
 
 | System | What it does | Regimes |
 |--------|--------------|---------|
-| `lexical` | lemma match to KB labels — the floor | end-to-end + linking-only |
-| `encoder` | sentence-encoder cosine top-1 over `label: description` | linking-only (end-to-end reuses the lexical spans) |
-| `llm` | constrained choice over the KB, disk-cached | linking-only |
-| `linker` | a fitted PELinker artifact, via the KB-out → KB-in bridge | end-to-end + linking-only |
+| `lexical` | lemma match to KB labels — the floor | all three |
+| `encoder` | sentence-encoder cosine top-1 over `label: description` | all three (end-to-end reuses the lexical spans) |
+| `llm` | constrained choice over the KB, disk-cached | linking-only + partition |
+| `linker` | a fitted PELinker artifact, via the KB-out → KB-in bridge; the partition reads its decision on each gold span's window | all three |
+| `weak_clf` | logistic regression from the linker's mention vectors to the weak-label relation id (`--weak-clf-space`) | linking-only + partition |
+| `kmeans` | k-means in the linker's clustering space at its cluster count, and in its PCA space at the cluster count and at the number of modelled relations | linking-only (via each cluster's dominant weak label) + partition |
+| `agglomerative` | Ward clustering in the PCA space at the same two k (`--agglomerative-max-rows` caps the tree) | as `kmeans` |
+| `kb_label_merge` | KB relations folded by TF-IDF similarity of label and description (`--kb-merge-min-similarity`), no corpus; each mention takes the group of its lexical id | partition |
 
-Two regimes are reported separately. **End-to-end** scores span detection and linking
-together. **Linking-only** gives the system the gold spans, isolating the id decision from
-span proposal.
+`linker` and the embedding baselines (`weak_clf`, `kmeans`, `agglomerative`) need
+`--model-path`; the embedding baselines also need `--embeddings`, the weak-labelled
+mention parquet(s) the linker was fitted on (`--min-mentions-per-entity`,
+`--max-train-rows` and `--seed` control the training rows). They read each gold span's
+vector from the window the linker decides on, and propose no spans of their own.
+
+Three regimes are reported separately (`--regimes`). **End-to-end** scores span detection
+and linking together. **Linking-only** gives the system the gold spans, isolating the id
+decision from span proposal. **Partition** reads the system's answers on the gold spans as
+a partition and scores it against the gold classes under `--reference` (`kb`, or
+`adj_syn` / `adj_syn_sub` with `--equivalences`) at each of `--granularities`: B-cubed,
+homogeneity / completeness, AMI and ARI, with abstentions as singletons.
 
 Configure the `llm` baseline with a model that did **not** annotate the gold, or the
 comparison is circular. Nothing enforces this.

@@ -6,6 +6,8 @@ from typing import Sequence
 
 import pandas as pd
 
+from pelinker.core.config import SKIPPED_UMAP_DIM
+
 DEFAULT_PCA_GRID: tuple[int, ...] = (40, 80, 120, 180)
 DEFAULT_UMAP_GRID: tuple[int, ...] = (4, 6, 8, 12)
 
@@ -79,12 +81,14 @@ def refine_cells(
     best_umap: int,
     *,
     already: set[tuple[int, int]] | None = None,
+    skip_umap: bool = False,
 ) -> list[tuple[int, int]]:
     """
     Local neighborhood around the coarse winner.
 
     PCA: best±40 step 20 (clipped to >= 2).
-    UMAP: best±2 step 1 (clipped to >= 2).
+    UMAP: best±2 step 1 (clipped to >= 2); with ``skip_umap`` only
+    :data:`SKIPPED_UMAP_DIM`, so only PCA is refined.
     Skips cells already evaluated when ``already`` is provided.
     """
     done = already or set()
@@ -94,11 +98,15 @@ def refine_cells(
         step=REFINE_PCA_STEP,
         lo=MIN_PCA_COMPONENTS,
     )
-    umaps = _range_around(
-        best_umap,
-        delta=REFINE_UMAP_DELTA,
-        step=REFINE_UMAP_STEP,
-        lo=MIN_UMAP_COMPONENTS,
+    umaps = (
+        [SKIPPED_UMAP_DIM]
+        if skip_umap
+        else _range_around(
+            best_umap,
+            delta=REFINE_UMAP_DELTA,
+            step=REFINE_UMAP_STEP,
+            lo=MIN_UMAP_COMPONENTS,
+        )
     )
     out: list[tuple[int, int]] = []
     for p in pcas:

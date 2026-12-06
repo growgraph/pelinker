@@ -35,9 +35,9 @@ class SelectedHyperparameters:
     umap_dim: int
     min_cluster_size: int
     manifold_kind: str
-    """Coordinates the search ran on. ``pelinker-fit`` refuses a fit whose
-    ``predict_mode`` implies a different manifold, rather than silently transferring
-    ``min_cluster_size`` across a coordinate-system change."""
+    """Manifold the search ran on. ``pelinker-fit`` warns when the fit clusters in other
+    coordinates, since ``min_cluster_size`` does not transfer across a coordinate-system
+    change."""
     n_rows_realized: int | None = None
     """Mention rows the winning configuration was actually scored on."""
     umap_n_neighbors: int | None = None
@@ -46,6 +46,8 @@ class SelectedHyperparameters:
     class_view: str | None = None
     """Class view the search's ARI scored against (:mod:`pelinker.kb.classes`). ``None``
     for a handoff written before views existed, which scored against raw labels."""
+    skip_umap: bool = False
+    """The search clustered the PCA output directly; ``umap_dim`` is then ``0``."""
 
     @property
     def effective_class_view(self) -> str:
@@ -57,7 +59,10 @@ class SelectedHyperparameters:
             raise ValueError("model must be a non-empty string")
         if self.pca_components < 1:
             raise ValueError("pca_components must be >= 1")
-        if self.umap_dim < 2:
+        if self.skip_umap:
+            if self.umap_dim != 0:
+                raise ValueError("umap_dim must be 0 when skip_umap is set")
+        elif self.umap_dim < 2:
             raise ValueError("umap_dim must be >= 2")
         if self.min_cluster_size < 2:
             raise ValueError("min_cluster_size must be >= 2")
@@ -84,6 +89,7 @@ class SelectedHyperparameters:
             ),
             "run_fingerprint": self.run_fingerprint,
             "class_view": self.class_view,
+            "skip_umap": bool(self.skip_umap),
             "outer_score": (
                 None if self.outer_score is None else float(self.outer_score)
             ),
@@ -116,6 +122,7 @@ class SelectedHyperparameters:
             ),
             run_fingerprint=data.get("run_fingerprint"),
             class_view=data.get("class_view"),
+            skip_umap=bool(data.get("skip_umap", False)),
             outer_score=(
                 None if data.get("outer_score") is None else float(data["outer_score"])
             ),

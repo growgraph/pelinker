@@ -13,7 +13,10 @@ DEFAULT_ENTITY_HEAD_HIDDEN_LAYERS: tuple[int, ...] = (256, 128, 128)
 
 @dataclass
 class EntityHead:
-    """Multi-class head mapping UMAP coords → emergent cluster id + confidence score."""
+    """Multi-class head mapping clustering coords → emergent cluster id + confidence score.
+
+    Clustering coords are the manifold's output, or the PCA output under ``skip_umap``.
+    """
 
     kind: str
     _estimator: MLPClassifier | LinearSVC

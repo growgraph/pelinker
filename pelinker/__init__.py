@@ -10,3 +10,7 @@ That conflict is real, and it is handled where it arises:
 :func:`pelinker.core.runtime.preload_torch_before_tensorflow`, called at the two sites
 that import ``umap.parametric_umap``.
 """
+
+from importlib.metadata import version as _dist_version
+
+__version__: str = _dist_version("pelinker")

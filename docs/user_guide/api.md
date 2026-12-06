@@ -14,7 +14,7 @@ uv run pelinker-serves model_file_spec=<models>/pelinker.pubmedbert.run1 port=85
 | Route | Method | Returns |
 |---|---|---|
 | `/health` | GET | `{"status": "ok"}` |
-| `/info` | GET | Loaded artifact: path, embedding metadata, spaCy pipeline, KB config, vocabulary size, cluster count, transform config, `emits_direction` |
+| `/info` | GET | `package_version`, `artifact` (path, `sha256`, `size_bytes` of the loaded `.gz`), resolved model path, embedding metadata, spaCy pipeline, KB config, vocabulary size, cluster count, transform config, `emits_direction` |
 | `/model` | GET | Embedding metadata and spaCy pipeline name |
 | `/link` | POST | Linked predicate mentions |
 | `/link/debug` | POST | The same, plus per-mention diagnostics |

@@ -78,8 +78,17 @@ Metrics (same two-level stack as dim selection):
     show_default=True,
     help=(
         "Clustering manifold to search on. Must match the manifold the fit will use "
-        "(pelinker-fit predict_mode=compact implies 'parametric'), or the chosen "
-        "min_cluster_size is transferred across a coordinate-system change."
+        "(pelinker-fit uses 'umap' unless manifold_kind=parametric is set), or the "
+        "chosen min_cluster_size is transferred across a coordinate-system change."
+    ),
+)
+@click.option(
+    "--skip-umap/--no-skip-umap",
+    default=False,
+    show_default=True,
+    help=(
+        "Cluster the PCA output directly, with no UMAP stage (an ablation of UMAP). "
+        "UMAP options are then unused, and reports record umap_dim=0."
     ),
 )
 @click.option(
@@ -278,6 +287,7 @@ def main(
     pca_components: int,
     cluster_viz_method: str,
     manifold_kind: str,
+    skip_umap: bool,
     umap_n_neighbors: int | None,
     min_class_size: int,
     seed: int,
@@ -313,6 +323,7 @@ def main(
         pca_components=pca_components,
         cluster_viz_method=cluster_viz_method,
         manifold_kind=manifold_kind.lower(),
+        skip_umap=skip_umap,
         umap_n_neighbors=umap_n_neighbors,
         min_class_size=min_class_size,
         seed=seed,

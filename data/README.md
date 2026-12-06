@@ -28,6 +28,7 @@ flowchart TD
     end
 
     RO_OWL --> X_RO --> RO_CSV["derived/properties.ro.csv<br/>+ inverse_entity_id, is_symmetric"]
+    X_RO -.->|"--output-path (scratch path)"| RO_SCRATCH["scratch RO table<br/>+ parent_entity_id"]
     GOCAM --> X_GO --> GO_CSV["derived/properties.go.csv"]
     RO_CSV --> MERGE
     GW --> MERGE
@@ -60,6 +61,11 @@ flowchart TD
     DERIVE -.->|"only while pairs await a verdict"| PENDING["derived/…pairs.pending_review.csv"]
     PENDING -.->|"fill verdicts, copy rows in"| REVIEW
 
+    DPAR(["derive_parents.py"])
+    PAIRS -->|"--kb-csv-path<br/>(entity ids, read only)"| DPAR
+    RO_SCRATCH -->|"--ro-csv-path"| DPAR
+    DPAR --> PARENTS[["derived/properties.synthesis.2.parents.csv<br/>GENERATED — scoring only"]]
+
     subgraph USE["consumers"]
         FIT(["pelinker-fit / embed_kb_corpus.py<br/>stage A: weak labels"])
         ANN(["run/eval/annotate_llm.py<br/>gold pre-annotation"])
@@ -71,6 +77,7 @@ flowchart TD
     PAIRS -->|"--kb-csv-path"| ANN
     PAIRS -->|"--kb-csv-path"| EVAL
     PAIRS -->|"--kb-csv-path"| SAMPLE
+    PARENTS -.->|"pelinker.kb.parents.load_parents"| SUBS(["subsumption check<br/>for merges in scoring"])
 ```
 
 ## Files
@@ -78,7 +85,7 @@ flowchart TD
 | File | Kind | What it holds |
 |---|---|---|
 | `raw/ro.owl`, `raw/GO-CAMs.ttl.gz`, `raw/properties.csv` | source | Upstream ontologies and the GeneWays verb list. Never edited. |
-| `derived/properties.ro.csv` | generated (`extract_properties_ro.py`) | Every RO object property, its declared `owl:inverseOf` and `is_symmetric`. A property is symmetric when RO declares `owl:SymmetricProperty` or defines it by the chain `inverse(P) ∘ P`. |
+| `derived/properties.ro.csv` | generated (`extract_properties_ro.py`) | Every RO object property, its declared `owl:inverseOf` and `is_symmetric`. A property is symmetric when RO declares `owl:SymmetricProperty` or defines it by the chain `inverse(P) ∘ P`. The script also writes `parent_entity_id`: every direct named `rdfs:subPropertyOf` parent, sorted by id and joined with `\|` (`owl:topObjectProperty` and anonymous parents are skipped). The committed table predates that column and is kept as it is; write a fresh extraction to a scratch path for `derive_parents.py`. |
 | `derived/properties.synthesis.2.csv` | **curated** | The vocabulary: `entity_id,label,description,example`. Every canonical relation needs a `description` that states its sense: the annotation prompt and the reviewer judge each mention against it, so an empty one or "inverse of X" leaves nothing to test. `merge_properties.py` produced the first draft; the current file is hand-curated and the script does not reproduce it. Uses CRLF line endings, so keep them when editing. |
 | `derived/properties.synthesis.2.inverse.csv` | **curated** | The same rows in the same order, plus `inverse_entity_id` for declared RO inverses. It is the input to the pair derivation. Any row added, removed or relabelled in `synthesis.2.csv` must be changed here too. |
 | `curated/inverse_pairs.review.csv` | **curated** | Verdicts on converse pairs found by surface rules: `accept` keeps the pair; `reject` unlinks it, so each member becomes its own canonical form. Keyed on the unordered id pair. Rows with no verdict count as unreviewed. |
@@ -89,6 +96,7 @@ flowchart TD
 | `curated/read_as.csv` | **curated** | `entity_id` → `read_as_entity_id`: the weak labeller records a mention of the first relation under the second ("associated with" → "correlated with"). The derivation refuses a target that is unknown or not canonical, a source with a converse, and a pair that differ in symmetry. |
 | `curated/equivalences.csv` | **curated**, scoring only | Identities the KB implies but does not declare (`tier=kb_implied`), such as a converse minted for a verb later marked symmetric. Read by the scoring reference (`pelinker/eval/reference.py`) and the review sheet's agreement; never by the derivation or the fit, so it cannot change training labels. |
 | `derived/properties.synthesis.2.pairs.csv` | **generated** (`derive_inverse_pairs.py`) | The KB every consumer reads. Adds `inverse_entity_id`, `inverse_label`, `inverse_source`, `needs_review`, `is_symmetric`, `is_anticausative`, `is_epistemic`, `idiom_prep`, `read_as_entity_id`, `is_canonical`, `canonical_entity_id`. |
+| `derived/properties.synthesis.2.parents.csv` | **generated** (`derive_parents.py`), scoring only | `entity_id,parent_entity_id,in_kb`: one row per pairs-KB entry in KB order (`parent_entity_id` empty when it has none), then one row per RO ancestor outside the KB (`in_kb=False`), so the transitive closure between KB relations stays intact. Parents are direct, `\|`-joined, by KB entity id (not mapped to the canonical member). Kept out of the pairs KB, which stays byte-identical when parents change. Read through `pelinker.kb.parents` (`load_parents`, `in_subsumption`) to corroborate a merge of two relations as subsumption; the derivation, class views and fit never read it. |
 | `derived/properties.synthesis.2.pairs.pending_review.csv` | generated | Pairs still awaiting a verdict. Deleted automatically once none are left. |
 | `derived/properties.synthesis.{0,1}.csv`, `*.diverse.csv`, `selected_verbial_props_0.csv` | legacy / derived variants | Older vocabulary versions and entity subsets. Not read by the gold pipeline. |
 | `ground_truth/`, `test/` | fixtures | Test and sample data. |
@@ -175,6 +183,18 @@ uv run python run/preprocessing/derive_inverse_pairs.py
 ```
 
 Check the log: `Needing review: 0` means the pairs KB is ready to annotate against.
+
+**Regenerate the parents side table** after the KB's ids or `raw/ro.owl` change. The RO
+extraction goes to a scratch path, and the pairs KB is only read:
+
+```bash
+uv run --with 'rdflib>=7.0' python run/preprocessing/extract_properties_ro.py \
+  --output-path <scratch>/properties.ro.csv
+uv run python run/preprocessing/derive_parents.py --ro-csv-path <scratch>/properties.ro.csv
+```
+
+A change to the parents table alone invalidates nothing below except the subsumption
+check in scoring: the annotation prompt, the weak labels and the class views never read it.
 
 ## What an edit invalidates
 

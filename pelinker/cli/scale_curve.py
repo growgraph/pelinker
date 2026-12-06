@@ -69,6 +69,15 @@ size. Widen the grid and re-run before trusting the slope.
     help="UMAP output dimension; hold fixed across rungs.",
 )
 @click.option(
+    "--skip-umap/--no-skip-umap",
+    default=False,
+    show_default=True,
+    help=(
+        "Cluster the PCA output directly, with no UMAP stage (an ablation of UMAP). "
+        "--umap-dim is then unused, and scale_curve.json records umap_dim=0."
+    ),
+)
+@click.option(
     "--umap-n-neighbors",
     type=click.INT,
     default=None,
@@ -156,6 +165,7 @@ def main(
     rungs: str,
     pca_components: int,
     umap_dim: int,
+    skip_umap: bool,
     umap_n_neighbors: int | None,
     cluster_viz_method: str,
     min_class_size: int,
@@ -187,6 +197,7 @@ def main(
         rungs=rungs,
         pca_components=pca_components,
         umap_dim=umap_dim,
+        skip_umap=skip_umap,
         umap_n_neighbors=umap_n_neighbors,
         cluster_viz_method=cluster_viz_method,
         min_class_size=min_class_size,

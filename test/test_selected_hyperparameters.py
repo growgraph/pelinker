@@ -121,16 +121,106 @@ def test_explicit_values_override_the_report(tmp_path: Path) -> None:
 def test_manifold_mismatch_between_search_and_fit_is_warned(
     tmp_path: Path, caplog
 ) -> None:
-    """Search on standard UMAP + compact fit means MCS crosses coordinate systems."""
+    """Search on standard UMAP + a parametric fit means MCS crosses coordinate systems."""
     import logging
 
     write_selected_hyperparameters(_selected(manifold_kind="umap"), tmp_path)
 
     with caplog.at_level(logging.WARNING, logger="pelinker.cli.fit"):
-        _resolve_selection_hyperparameters(
+        r = _resolve_selection_hyperparameters(
+            _cfg(
+                selection_report=str(tmp_path),
+                predict_mode="compact",
+                manifold_kind="parametric",
+            )
+        )
+
+    assert r.manifold_kind == "parametric"
+    assert "different coordinates" in caplog.text
+
+
+def test_compact_fit_on_a_standard_umap_search_is_aligned(
+    tmp_path: Path, caplog
+) -> None:
+    import logging
+
+    write_selected_hyperparameters(_selected(manifold_kind="umap"), tmp_path)
+
+    with caplog.at_level(logging.WARNING, logger="pelinker.cli.fit"):
+        r = _resolve_selection_hyperparameters(
             _cfg(selection_report=str(tmp_path), predict_mode="compact")
         )
 
+    assert r.manifold_kind == "umap"
+    assert r.skip_umap is False
+    assert "different coordinates" not in caplog.text
+
+
+@pytest.mark.parametrize("predict_mode", ["compact", "legacy"])
+def test_a_parametric_search_does_not_switch_the_fit_to_parametric(
+    tmp_path: Path, caplog, predict_mode: str
+) -> None:
+    """ParametricUMAP is an explicit opt-in on the fit; the gap is warned about."""
+    import logging
+
+    write_selected_hyperparameters(_selected(manifold_kind="parametric"), tmp_path)
+
+    with caplog.at_level(logging.WARNING, logger="pelinker.cli.fit"):
+        r = _resolve_selection_hyperparameters(
+            _cfg(selection_report=str(tmp_path), predict_mode=predict_mode)
+        )
+
+    assert r.manifold_kind == "umap"
+    assert "different coordinates" in caplog.text
+
+
+def test_a_skip_umap_handoff_round_trips_and_needs_umap_dim_zero(
+    tmp_path: Path,
+) -> None:
+    skipped = _selected(skip_umap=True, umap_dim=0)
+    write_selected_hyperparameters(skipped, tmp_path)
+    assert load_selected_hyperparameters(tmp_path) == skipped
+
+    with pytest.raises(ValueError, match="umap_dim must be 0"):
+        _selected(skip_umap=True, umap_dim=3)
+    with pytest.raises(ValueError, match="umap_dim must be >= 2"):
+        _selected(umap_dim=0)
+
+
+def test_a_handoff_without_skip_umap_reads_as_not_skipped(tmp_path: Path) -> None:
+    out = write_selected_hyperparameters(_selected(), tmp_path)
+    data = json.loads(out.read_text())
+    del data["skip_umap"]
+    out.write_text(json.dumps(data))
+
+    assert load_selected_hyperparameters(tmp_path).skip_umap is False
+
+
+def test_a_skip_umap_search_is_adopted_by_the_fit(tmp_path: Path, caplog) -> None:
+    import logging
+
+    write_selected_hyperparameters(_selected(skip_umap=True, umap_dim=0), tmp_path)
+
+    with caplog.at_level(logging.WARNING, logger="pelinker.cli.fit"):
+        r = _resolve_selection_hyperparameters(_cfg(selection_report=str(tmp_path)))
+
+    assert r.skip_umap is True
+    # umap_dim=0 is the "no UMAP" marker, not a dimension to transfer.
+    assert r.umap_dim == DEFAULT_UMAP_DIM
+    assert "different coordinates" not in caplog.text
+
+
+def test_overriding_a_skip_umap_search_is_warned(tmp_path: Path, caplog) -> None:
+    import logging
+
+    write_selected_hyperparameters(_selected(skip_umap=True, umap_dim=0), tmp_path)
+
+    with caplog.at_level(logging.WARNING, logger="pelinker.cli.fit"):
+        r = _resolve_selection_hyperparameters(
+            _cfg(selection_report=str(tmp_path), skip_umap=False)
+        )
+
+    assert r.skip_umap is False
     assert "different coordinates" in caplog.text
 
 

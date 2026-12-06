@@ -247,3 +247,65 @@ def test_fingerprint_mismatch_aborts(
         encoding="utf-8"
     )
     assert before == after
+
+
+def test_skip_umap_searches_pca_only_and_records_umap_dim_zero(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    from pelinker.search.selected_hyperparameters import load_selected_hyperparameters
+
+    parquet = tmp_path / "res_toy_1.parquet"
+    parquet.write_bytes(b"")
+    report_path = tmp_path / "reports_skip"
+    base = pd.DataFrame({"entity": ["a"], "embed": [np.zeros(4)]})
+    for name, value in {
+        "runner.load_selection_frame": lambda **_kwargs: base,
+        "runner.draw_selection_sample": lambda frame, _cfg, sample_index: frame,
+        "runner.plot_metrics": lambda *_a, **_k: None,
+        "runner.plot_metrics_with_error_bars": lambda *_a, **_k: None,
+        "summary.write_dim_heatmaps": lambda *_a, **_k: [],
+        "summary.write_dim_outer_surface": lambda *_a, **_k: [],
+        "summary.write_dim_metrics_violin": lambda *_a, **_k: [],
+        "summary.write_dim_dbcv_vs_ari": lambda *_a, **_k: [],
+    }.items():
+        monkeypatch.setattr(f"pelinker.search.dim_selection.{name}", value)
+
+    seen: list[TransformConfig] = []
+
+    def tracking_evaluate(frame, transform_config, **kwargs):
+        seen.append(transform_config)
+        return _fake_evaluate(frame, transform_config, **kwargs)
+
+    monkeypatch.setattr(
+        "pelinker.search.dim_selection.runner.evaluate_selection_sample",
+        tracking_evaluate,
+    )
+
+    run_dim_selection(
+        input_parquet=parquet,
+        report_path=report_path,
+        pca_grid=(40, 80),
+        umap_grid=(4, 6),
+        refine=True,
+        skip_umap=True,
+        n_sample=1,
+        resume=False,
+        model="toy",
+        layer="1",
+    )
+
+    assert seen and all(tc.skip_umap for tc in seen)
+    assert {tc.umap_components for tc in seen} == {0}
+    assert len({tc.pca_components for tc in seen}) > 2  # PCA refined, UMAP not
+
+    results = pd.read_csv(report_path / DIM_SELECTION_RESULTS_CSV_BASENAME)
+    assert set(results["umap_dim"]) == {0}
+    summary = json.loads(
+        (report_path / DIM_SELECTION_SUMMARY_JSON_BASENAME).read_text(encoding="utf-8")
+    )
+    assert summary["chosen"]["umap_dim"] == 0
+    handoff = load_selected_hyperparameters(report_path)
+    assert handoff.skip_umap is True
+    assert handoff.umap_dim == 0

@@ -99,6 +99,7 @@ from pelinker.search.selection import (
     load_selection_frame,
 )
 from pelinker.clustering.transform import TransformConfig
+from pelinker.core.config import SKIPPED_UMAP_DIM
 from pelinker.kb.classes import ClassView
 
 
@@ -146,11 +147,15 @@ def run_model_selection(
     class_kb_path: pathlib.Path | None = None,
     manifold_kind: str = "umap",
     umap_n_neighbors: int | None = None,
+    skip_umap: bool = False,
 ) -> None:
     """
     Process multiple parquet files and compute optimal cluster sizes.
 
     Files should follow the pattern: <prefix>_<model>_<layer>.parquet
+
+    With ``skip_umap`` HDBSCAN clusters the PCA output directly; ``umap_dim`` is then
+    recorded as ``0`` in the run config and the handoff.
 
     After scoring each (model, layer) alone (outer DBCV+ARI as the ranking score;
     ``best_score`` remains mean DBCV), optionally evaluates fused embeddings:
@@ -164,6 +169,13 @@ def run_model_selection(
     """
     console = Console(force_terminal=True, width=120, legacy_windows=False)
     input_dir = input_dir.expanduser()
+    if skip_umap:
+        console.print(
+            "[yellow]--skip-umap: clustering on PCA output; --umap-dim is ignored and "
+            "outputs record umap_dim=0[/yellow]"
+        )
+        # 0 marks "no UMAP stage" in the fingerprint, run config and handoff.
+        umap_dim = SKIPPED_UMAP_DIM
 
     selected_labels: set[str] | None = None
     if selected_labels_kb_path is not None:
@@ -233,6 +245,9 @@ def run_model_selection(
         class_view=class_view,
         class_kb_path=class_kb_path,
     )
+    if skip_umap:
+        # Added only when set, so fingerprints of existing runs stay valid for resume.
+        fp_payload["skip_umap"] = True
     run_fingerprint = compute_run_fingerprint(fp_payload)
 
     ckpt_path = (
@@ -297,6 +312,7 @@ def run_model_selection(
         manifold_kind=manifold_kind,  # type: ignore[arg-type]
         pca_seed=pca_seed,
         umap_seed=umap_seed,
+        skip_umap=skip_umap,
     )
 
     parquet_files = sorted(input_dir.glob(f"{prefix}*.parquet"))
@@ -1167,6 +1183,7 @@ def run_model_selection(
                     umap_dim=int(umap_dim),
                     min_cluster_size=mcs,
                     manifold_kind=manifold_kind,
+                    skip_umap=skip_umap,
                     n_rows_realized=(
                         None
                         if n_rows_raw is None

@@ -1,8 +1,24 @@
+"""Extract every RO object property into ``properties.ro.csv``.
+
+Columns: ``entity_id``, ``label``, ``description``, ``inverse_entity_id`` (declared
+``owl:inverseOf``), ``is_symmetric`` and ``parent_entity_id`` (direct
+``rdfs:subPropertyOf`` parents, see :func:`parent_entity_ids`).
+
+The committed ``data/derived/properties.ro.csv`` predates ``parent_entity_id``; to feed
+``derive_parents.py``, write the extraction to a scratch path:
+
+    uv run --with 'rdflib>=7.0' python run/preprocessing/extract_properties_ro.py \
+        --owl-path data/raw/ro.owl --output-path <scratch>/properties.ro.csv
+"""
+
+import click
 import pandas as pd
 import rdflib
 from rdflib import Namespace
 from rdflib.collection import Collection
 from rdflib.namespace import OWL, RDF, RDFS
+
+from pelinker.kb.parents import PARENT_SEPARATOR
 
 
 def iri_to_entity_id(iri: str) -> str:
@@ -41,10 +57,27 @@ def symmetric_property_iris(g: rdflib.Graph) -> set[rdflib.URIRef]:
     return found
 
 
-def main():
-    g = rdflib.Graph()
-    g.parse("./data/raw/ro.owl", format="xml")
+def parent_entity_ids(g: rdflib.Graph) -> dict[str, str]:
+    """Direct ``rdfs:subPropertyOf`` parents of each property IRI, as one string.
 
+    A property with several parents keeps all of them, sorted by entity id and joined with
+    :data:`PARENT_SEPARATOR`: each parent is a separate subsumption, so keeping only one
+    would hide merges the others corroborate. Only direct parents are listed; the closure
+    is left to the reader. Anonymous parents (blank nodes) and ``owl:topObjectProperty``
+    name no relation and are skipped. Properties without a named parent are absent.
+    """
+    parents: dict[str, set[str]] = {}
+    for prop, parent in g.subject_objects(RDFS.subPropertyOf):
+        if not isinstance(prop, rdflib.URIRef) or not isinstance(parent, rdflib.URIRef):
+            continue
+        if parent == OWL.topObjectProperty:
+            continue
+        parents.setdefault(str(prop), set()).add(iri_to_entity_id(parent))
+    return {prop: PARENT_SEPARATOR.join(sorted(ids)) for prop, ids in parents.items()}
+
+
+def extract_properties(g: rdflib.Graph) -> pd.DataFrame:
+    """One row per object property and label of ``g``, with the columns listed above."""
     g.bind("rdfs", RDFS)
     g.bind("owl", OWL)
     g.bind("obo", Namespace("http://purl.obolibrary.org/obo"))
@@ -86,7 +119,14 @@ def main():
         ?subject owl:inverseOf ?inverse .
     }
     """
-    inverses = [x for x in g.query(query)]
+    # Only keep blank-node-free, resolvable pairs; RO states some inverses against
+    # anonymous property expressions, which have no entity id to point at. The test runs
+    # on the rdflib terms: a DataFrame stores IRIs and blank nodes alike as plain strings.
+    inverses = [
+        (row[0], row[1])
+        for row in g.query(query)
+        if isinstance(row, tuple) and isinstance(row[1], rdflib.URIRef)
+    ]
 
     ids = [iri_to_entity_id(x) for x in properties]
 
@@ -100,11 +140,6 @@ def main():
 
     inverse_df = pd.DataFrame(inverses, columns=["iri", "inverse_iri"])
     if not inverse_df.empty:
-        # Only keep blank-node-free, resolvable pairs; RO states some inverses against
-        # anonymous property expressions, which have no entity id to point at.
-        inverse_df = inverse_df.loc[
-            inverse_df["inverse_iri"].map(lambda x: isinstance(x, rdflib.URIRef))
-        ].copy()
         inverse_df["inverse_entity_id"] = inverse_df["inverse_iri"].map(
             iri_to_entity_id
         )
@@ -114,17 +149,37 @@ def main():
         ro_df["inverse_entity_id"] = pd.NA
 
     ro_df["is_symmetric"] = ro_df["iri"].isin(symmetric_property_iris(g))
+    ro_df["parent_entity_id"] = ro_df["iri"].map(parent_entity_ids(g))
 
-    ro_df = ro_df.drop("iri", axis=1)
+    return ro_df.drop("iri", axis=1)
+
+
+@click.command()
+@click.option(
+    "--owl-path",
+    default="./data/raw/ro.owl",
+    show_default=True,
+    help="RO in RDF/XML.",
+)
+@click.option(
+    "--output-path",
+    default="./data/derived/properties.ro.csv",
+    show_default=True,
+)
+def main(owl_path: str, output_path: str) -> None:
+    g = rdflib.Graph()
+    g.parse(owl_path, format="xml")
+    ro_df = extract_properties(g)
 
     n_pairs = int(ro_df["inverse_entity_id"].notna().sum())
     n_symmetric = int(ro_df["is_symmetric"].sum())
+    n_parented = int(ro_df["parent_entity_id"].notna().sum())
     print(
         f"Extracted {len(ro_df)} properties, {n_pairs} with a declared inverse, "
-        f"{n_symmetric} symmetric"
+        f"{n_symmetric} symmetric, {n_parented} with a parent"
     )
 
-    ro_df.to_csv("./data/derived/properties.ro.csv", index=False)
+    ro_df.to_csv(output_path, index=False)
 
 
 if __name__ == "__main__":

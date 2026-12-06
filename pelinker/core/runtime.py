@@ -1,8 +1,9 @@
 """Native-library load order for the one place it matters.
 
 If TensorFlow is initialised first, importing ``triton.runtime`` afterwards segfaults the
-interpreter inside ``triton/knobs.py``. pelinker loads both — torch for the encoders,
-TensorFlow via ``tf-keras`` for ParametricUMAP — so the torch side must come first.
+interpreter inside ``triton/knobs.py``. pelinker loads both when the ``parametric`` extra is
+installed — torch for the encoders, TensorFlow for ParametricUMAP — so the torch side must
+come first. Without that extra TensorFlow never loads and the ordering is moot.
 
 This used to live in ``pelinker/__init__.py``, which made *every* import of anything under
 ``pelinker`` drag in torch: over a thousand modules and seconds of startup for scripts

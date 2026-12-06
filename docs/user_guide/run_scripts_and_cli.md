@@ -14,7 +14,8 @@ The `dev` extra pins the spaCy `en_core_web_lg` model as a dependency, so a sepa
 `spacy download` is unnecessary — and would not survive the next `uv sync`, which prunes
 anything not declared. These are **extras**, not dependency groups: name every one you
 want in a single command (`uv sync --extra dev --extra eval`), because the ones you leave
-out are uninstalled.
+out are uninstalled. TensorFlow is not a core dependency: ParametricUMAP
+(`manifold_kind=parametric`) needs the `parametric` extra (`pip install 'pelinker[parametric]'`).
 
 Documentation site builds (optional):
 
