@@ -11,7 +11,8 @@ tiers:
   symmetric is the same relation as that verb;
 - **tier 2**: verdicts from blind adjudication. A ``synonym`` or ``subsumption`` row folds
   one relation onto another; a sense assignment splits one relation's gold mentions into
-  senses.
+  senses. Merges are read by :func:`load_adjudicated_merges` (the equivalences format),
+  senses by :func:`load_senses`.
 
 T̂ is used for scoring only. Training labels come from :mod:`pelinker.kb.classes`, which
 accepts no judgement about the KB, so nothing here can reach the fit it is used to score.
@@ -24,12 +25,13 @@ alone (the KB as the truth, G_KB); ``adj_syn`` adds tier 1, synonym merges and s
 from __future__ import annotations
 
 import pathlib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, get_args
 
 import pandas as pd
 
+from pelinker.kb.ground_truth import GtSpan
 from pelinker.kb.classes import (
     CLASS_SEPARATOR,
     DIRECTION_FORWARD,
@@ -105,6 +107,77 @@ def load_equivalences(
         if unknown_ids:
             raise ValueError(f"{path}: ids not in the KB: {unknown_ids}")
     return frame
+
+
+ADJUDICATED_TIERS = (TIER_SYNONYM, TIER_SUBSUMPTION)
+
+
+def load_adjudicated_merges(
+    path: str | pathlib.Path, *, kb: pd.DataFrame | None = None
+) -> pd.DataFrame:
+    """Read tier-2 merge verdicts: an equivalences file whose tiers are adjudicated.
+
+    Same columns and checks as :func:`load_equivalences`; a ``kb_implied`` row is
+    refused, since a KB-implied identity is not a verdict.
+    """
+    frame = load_equivalences(path, kb=kb)
+    stray = sorted(set(frame["tier"]) - set(ADJUDICATED_TIERS))
+    if stray:
+        raise ValueError(
+            f"{path}: tiers {stray} are not adjudicated; expected {ADJUDICATED_TIERS}"
+        )
+    return frame
+
+
+def combine_equivalences(*frames: pd.DataFrame) -> pd.DataFrame:
+    """Several equivalence frames as one; an id given two targets across them is refused."""
+    combined = pd.concat(frames, ignore_index=True)
+    repeated = combined.loc[combined["entity_id"].duplicated(), "entity_id"]
+    if not repeated.empty:
+        raise ValueError(f"ids with more than one target: {sorted(set(repeated))}")
+    return combined
+
+
+SENSE_COLUMNS = ("itext", "a", "b", "entity_id", "sense", "note")
+
+
+def load_senses(
+    path: str | pathlib.Path, *, spans: Sequence[GtSpan] | None = None
+) -> dict[SpanKey, str]:
+    """Read tier-2 sense assignments (``itext,a,b,entity_id,sense,note``).
+
+    One row per gold mention of a relation adjudicated as polysemous: the span
+    (``itext`` is the document's position in the gold file), the relation id the span is
+    annotated with, and the sense it reads in. Given ``spans``, each row must name a gold
+    span carrying that ``entity_id``. Rows are refused, not skipped, when a span repeats,
+    a sense is empty, or the span or id does not match gold.
+    """
+    frame = pd.read_csv(path, dtype=str).fillna("")
+    missing = [c for c in SENSE_COLUMNS if c not in frame.columns]
+    if missing:
+        raise ValueError(f"{path}: missing columns {', '.join(missing)}")
+    annotated = (
+        None
+        if spans is None
+        else {(s.itext, s.a, s.b): s.entity_id for s in spans if s.entity_id}
+    )
+    out: dict[SpanKey, str] = {}
+    for itext, a, b, raw_id, raw_sense in zip(
+        frame["itext"], frame["a"], frame["b"], frame["entity_id"], frame["sense"]
+    ):
+        key = (int(itext), int(a), int(b))
+        sense = str(raw_sense).strip()
+        entity_id = str(raw_id).strip()
+        if not sense:
+            raise ValueError(f"{path}: span {key} has an empty sense")
+        if key in out:
+            raise ValueError(f"{path}: span {key} is assigned twice")
+        if annotated is not None and annotated.get(key) != entity_id:
+            raise ValueError(
+                f"{path}: span {key} with {entity_id!r} is not a gold span of that id"
+            )
+        out[key] = sense
+    return out
 
 
 def fold_map(

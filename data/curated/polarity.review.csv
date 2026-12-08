@@ -1,0 +1,38 @@
+kind,entity_id,label,family,opposite_entity_id,opposite_label,suggested,verdict,note
+family,PEL.000000,activates,raise,,,accept,,make active or more active
+family,PEL.000016,increases,raise,,,accept,,make greater in size amount or degree
+family,PEL.000037,upregulates,raise,,,accept,,increase the rate or level of a process
+family,RO.0002213,positively regulates,raise,,,accept,,regulates and increases the rate or extent
+family,RO.0002629,directly positively regulates,raise,,,accept,,positively regulates through an immediate causal step
+family,RO.0002407,indirectly positively regulates,raise,,,accept,,positively regulates through an indirect causal path
+family,RO.0019001,positively regulates characteristic,raise,,,accept,,a process increases a characteristic
+family,PEL.000034,stimulates,raise,,,accept,,excite to activity or growth or to greater activity
+family,PEL.000027,promotes,raise,,,accept,,make a process or outcome more likely faster or stronger
+family,PEL.000011,enhances,raise,,,accept,,intensify or increase
+family,RO.0003003,increases expression of,raise,,,accept,,a transcription factor increases expression of its target
+family,RO.0011015,stabilizes quantity of,raise,,,accept,,an activity that increases the quantity of the partner
+family,PEL.000012,facilitates,raise,,,unsure,,makes a process easier; a sign of effect only by implication
+family,PEL.000017,induces,raise,,,unsure,,bring about or give rise to; in biomedical text usually raising expression or activity but also plain causation
+family,PEL.000018,inhibits,lower,,,accept,,hinder restrain or prevent an action or process
+family,PEL.000029,reduces,lower,,,accept,,diminish in size amount extent or number
+family,PEL.000010,downregulates,lower,,,accept,,lower the rate or level of a process
+family,RO.0002212,negatively regulates,lower,,,accept,,regulates and decreases the rate or extent
+family,RO.0002630,directly negatively regulates,lower,,,accept,,negatively regulates through an immediate causal step
+family,RO.0002409,indirectly negatively regulates,lower,,,accept,,negatively regulates through an indirect causal path
+family,RO.0019002,negatively regulates characteristic,lower,,,accept,,a process decreases a characteristic
+family,PEL.000035,suppresses,lower,,,accept,,hold back or reduce activity growth expression or occurrence
+family,PEL.000030,represses,lower,,,accept,,inactivate a gene or the formation of a gene product
+family,PEL.000015,inactivates,lower,,,accept,,make inactive or inoperative
+family,RO.0003002,represses expression of,lower,,,accept,,a transcription factor decreases expression of its target
+family,RO.0011014,destabilizes quantity of,lower,,,accept,,an activity that decreases the quantity of the partner
+family,PEL.000022,limits,lower,,,unsure,,curtail or reduce in quantity or extent; also 'is the limiting factor'
+family,PEL.000014,hinders,lower,,,unsure,,make difficult; a sign of effect only by implication
+family,PEL.000005,constrains,lower,,,unsure,,severely restrict scope extent or activity; also structural constraint
+pair,RO.0017003,positively correlated with,,RO.0017004,negatively correlated with,accept,,opposite sign of a correlation
+pair,RO.0003307,ameliorates condition,,RO.0003309,exacerbates condition,accept,,opposite effect on a condition
+pair,RO.0003310,condition ameliorated by,,RO.0003311,condition exacerbated by,accept,,the converse pair of the line above
+pair,RO.0018027,is agonist of,,RO.0018029,is antagonist of,accept,,opposite effect of a ligand on a receptor
+pair,RO.0002245,over-expressed in,,RO.0002246,under-expressed in,accept,,opposite expression level relative to baseline
+pair,RO.0002413,provides input for,,RO.0012010,removes input for,unsure,,opposite effect on the input of a downstream process
+pair,RO.0009001,has substance added,,RO.0009002,has substance removed,unsure,,opposite change of substance; not a regulatory sign
+pair,RO.0002340,imports,,RO.0002345,exports,unsure,,opposite transport direction; a merge is wrong but it is a direction contrast rather than a polarity

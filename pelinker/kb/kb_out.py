@@ -494,7 +494,10 @@ def cluster_direction_summary(
 
 
 def annotate_cluster_directions(
-    catalog: dict[str, Any], assignments: pd.DataFrame
+    catalog: dict[str, Any],
+    assignments: pd.DataFrame,
+    *,
+    direction_column: str = RELATION_DIRECTION_COLUMN,
 ) -> dict[str, str]:
     """Add ``direction_mix`` / ``dominant_direction`` to each catalog cluster, in place.
 
@@ -502,7 +505,7 @@ def annotate_cluster_directions(
         KB-out entity id → dominant direction, for the clusters that have one. This is
         the direction the linker emits for a mention it links to that entity.
     """
-    summary = cluster_direction_summary(assignments)
+    summary = cluster_direction_summary(assignments, direction_column=direction_column)
     by_entity: dict[str, str] = {}
     for cluster in catalog.get("clusters", []):
         info = summary.get(int(cluster["cluster_id"]))
@@ -511,6 +514,23 @@ def annotate_cluster_directions(
         cluster.update(info)
         by_entity[str(cluster["entity_id"])] = str(info["dominant_direction"])
     return by_entity
+
+
+def cluster_directions(catalog: dict[str, Any]) -> dict[str, str]:
+    """KB-out entity id → the cluster's dominant direction, where the catalog has one."""
+    return {
+        str(c["entity_id"]): str(c["dominant_direction"])
+        for c in catalog.get("clusters", [])
+        if c.get("dominant_direction") is not None
+    }
+
+
+def fit_provenance_from_catalog(catalog: dict[str, Any]) -> KbOutFitProvenance:
+    """The fit provenance a catalog was built with, for building another like it."""
+    fit = catalog.get("provenance", {}).get("fit")
+    if not isinstance(fit, dict) or "min_cluster_size" not in fit:
+        raise ValueError("catalog has no provenance.fit block with min_cluster_size")
+    return KbOutFitProvenance(**fit)
 
 
 def kb_out_to_reldir_map(catalog: dict[str, Any]) -> dict[str, tuple[str, str | None]]:

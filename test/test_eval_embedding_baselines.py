@@ -21,10 +21,12 @@ from pelinker.eval.baselines import (
     precomputed_link_fn,
     vector_link_fn,
 )
+from pelinker.eval.composition import canonical_projection, dominant_components
 from pelinker.eval.harness import (
     GoldDoc,
-    evaluate_linking_only,
+    evaluate_linking,
     evaluate_partition,
+    id_answers,
 )
 from pelinker.eval.reference import load_reference
 from pelinker.kb.ground_truth import GtSpan
@@ -120,15 +122,23 @@ def test_weak_clf_runs_through_both_scoring_regimes() -> None:
     docs, vectors = _gold()
     link = vector_link_fn(docs, _embedder(vectors), clf.label)
 
-    linking = evaluate_linking_only(link, docs, system=clf.system)
-    partition = evaluate_partition(
-        link, docs, system=clf.system, reference=load_reference(_kb(), "kb")
-    )
+    reference = load_reference(_kb(), "kb")
+    linking = evaluate_linking(
+        id_answers(link),
+        docs,
+        system=clf.system,
+        reference=reference,
+        projection="id",
+        has_direction=False,
+    )[0]
+    partition = evaluate_partition(link, docs, system=clf.system, reference=reference)[
+        0
+    ]
 
     assert linking.score["n_spans"] == 5
-    assert linking.score["n_predicted"] == 4  # one span had no vector
-    assert linking.score["n_correct"] == 4
-    assert partition.regime == "partition:kb:relation"
+    assert linking.score["n_linked"] == 4  # one span had no vector
+    assert linking.score["strict_correct"] == 4
+    assert (partition.regime, partition.score["slice"]) == ("r1", "all")
     assert partition.score["bcubed_precision"] == pytest.approx(1.0)
     assert partition.score["coverage"] == pytest.approx(4 / 5)
 
@@ -161,15 +171,24 @@ def test_a_clustering_baseline_links_through_its_dominant_relation(method) -> No
     docs, vectors = _gold()
     link = vector_link_fn(docs, _embedder(vectors), baseline.label)
 
-    linking = evaluate_linking_only(
-        link, docs, system=baseline.system, predicted_id_to_kb_in=baseline.bridge()
-    )
+    rb = _runner()
+    dominant = dominant_components(baseline.membership(), canonical_projection(_kb()))
+    reference = load_reference(_kb(), "kb")
+    linking = evaluate_linking(
+        rb.dominant_answers(link, dominant),
+        docs,
+        system=baseline.system,
+        reference=reference,
+        projection="dominant",
+        has_direction=False,
+    )[0]
     partition = evaluate_partition(
-        link, docs, system=baseline.system, reference=load_reference(_kb(), "kb")
-    )
+        link, docs, system=baseline.system, reference=reference
+    )[0]
 
     assert baseline.system == f"{method}_pca_k3"
-    assert linking.score["n_correct"] == 4
+    assert linking.score["strict_correct"] == 4
+    assert {c.margin for c in dominant.values()} == {1.0}
     assert partition.score["homogeneity"] == pytest.approx(1.0)
     assert sorted(baseline.bridge().values()) == list(RELATIONS)
     assert all(
@@ -306,7 +325,7 @@ def test_kb_label_merge_scores_as_a_partition_over_another_linker() -> None:
     link = merge.compose(lexical)
     run = evaluate_partition(
         link, docs, system=merge.system, reference=load_reference(_kb(), "kb")
-    )
+    )[0]
 
     assert link("delta epsilon zeta", 6, 13) == group_id(merge.system, 0)
     assert link("delta epsilon zeta", 14, 18) is None
@@ -425,7 +444,7 @@ def test_kmeans_runs_in_the_umap_space_of_a_fitted_transformer() -> None:
 
     run = evaluate_partition(
         link, docs, system=baseline.system, reference=load_reference(_kb(), "kb")
-    )
+    )[0]
 
     assert space.shape == (len(x), 2)
     assert run.score["n_scored"] == 5
@@ -487,29 +506,41 @@ def test_the_runner_scores_every_embedding_baseline_through_the_harness(
 
     monkeypatch.setattr(linker, "encode_windows", encode_windows)
     monkeypatch.setattr(rb, "_load_training_mentions", lambda *args, **kwargs: (x, ids))
-    scorer = rb._Scorer(
-        docs,
-        regimes=["linking_only", "partition"],
-        reference=load_reference(_kb(), "kb"),
+    ctx = rb.RunContext(
+        docs=docs,
+        kb=_kb(),
+        report_dir=Path("unused"),
+        regimes=["r1", "r2"],
+        options={
+            "embeddings": ["unused.parquet"],
+            "min_mentions_per_entity": None,
+            "max_train_rows": None,
+            "agglomerative_max_rows": None,
+            "weak_clf_space": "pca",
+            "seed": 0,
+            "use_gpu": False,
+        },
+    )
+    ctx._cache["linker"] = linker
+    plan = rb.ScoringPlan(
+        regimes=["r1", "r2"],
+        references=[load_reference(_kb(), "kb")],
         granularities=["relation"],
         canonical={"R.1i": "R.1"},
+        match_mode="overlap",
+        margin_cut=None,
+        min_class_mentions=5,
+        weighted=False,
     )
 
-    rb._run_embedding_baselines(
-        scorer,
-        ["weak_clf", "kmeans", "agglomerative"],
-        linker=linker,
-        kb=_kb(),
-        embeddings=["unused.parquet"],
-        min_mentions_per_entity=None,
-        max_train_rows=None,
-        agglomerative_max_rows=None,
-        weak_clf_space="pca",
-        seed=0,
-        use_gpu=False,
-    )
+    runs = [
+        run
+        for name in ("weak_clf", "kmeans", "agglomerative")
+        for system in rb.SYSTEM_BUILDERS[name](ctx)
+        for run in rb.score_system(system, docs, plan)
+    ]
 
-    systems = {(r.system, r.regime) for r in scorer.runs}
+    systems = {(r.system, r.regime) for r in runs if r.score["slice"] == "all"}
     assert systems == {
         (s, regime)
         for s in (
@@ -518,9 +549,10 @@ def test_the_runner_scores_every_embedding_baseline_through_the_harness(
             "kmeans_pca_k3",
             "agglomerative_pca_k3",
         )
-        for regime in ("linking_only", "partition:kb:relation")
+        for regime in ("r1", "r2")
     }
-    for run in scorer.runs:
-        if run.regime == "linking_only":
+    for run in runs:
+        if run.regime == "r2" and run.score["slice"] == "all":
             # Toy clusters are clean: every committed answer is right.
-            assert run.score["n_correct"] == run.score["n_predicted"]
+            assert run.score["strict_correct"] == run.score["n_linked"]
+            assert run.score["t_hat_correct"] == run.score["strict_correct"]

@@ -118,8 +118,15 @@ def test_fidelity_block_reaches_the_fit_report(tmp_path: Path) -> None:
     assert block["student_kind"] == "mlp"
     assert block["holdout_grouping"] == "pmid"
     assert block["n_holdout"] > 0
-    assert "entity_agreement" in block
-    assert "noise_forced_fraction" in block
+    for key in (
+        "entity_agreement",
+        "noise_forced_fraction",
+        "noise_recall",
+        "noise_precision",
+        "n_student_noise",
+        "score_corr_vs_teacher",
+    ):
+        assert key in block
     json.dumps(payload)
 
 

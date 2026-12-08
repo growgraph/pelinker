@@ -1,9 +1,9 @@
 """Cluster-identity stability across bootstrap resamples.
 
-The submitted evaluation reported a cluster *count* with a spread (e.g. 63 ± 4.4) and
-nothing about whether the clusters themselves are the same objects from draw to draw. A
-count can be perfectly stable while every cluster's membership churns, so the count alone
-does not support "these are the emergent predicate senses".
+A cluster *count* with a spread says nothing about whether the clusters themselves are
+the same objects from draw to draw. A count can be perfectly stable while every
+cluster's membership churns, so the count alone does not support "these are the emergent
+predicate senses".
 
 This module answers the identity question. Given per-bootstrap cluster assignments over a
 shared row space, it matches clusters *between* pairs of draws with the Hungarian
@@ -143,6 +143,24 @@ def match_two_draws(labels_a: RowLabels, labels_b: RowLabels) -> PairMatching:
     )
 
 
+def reference_matchings(
+    draws: Sequence[RowLabels], *, reference_index: int = 0
+) -> dict[int, PairMatching]:
+    """Draw index → :func:`match_two_draws` of the reference draw against it.
+
+    The reference draw is side ``a`` of every matching; it has no entry of its own.
+    """
+    if not 0 <= reference_index < len(draws):
+        raise ValueError(
+            f"reference_index {reference_index} is not a draw of {len(draws)}"
+        )
+    return {
+        k: match_two_draws(draws[reference_index], other)
+        for k, other in enumerate(draws)
+        if k != reference_index
+    }
+
+
 @dataclass(frozen=True)
 class StabilityReport:
     """Aggregate identity stability over all ordered draw pairs."""
@@ -214,14 +232,12 @@ def analyze_stability(
 
     reference = _emergent(draws[reference_index])
     ref_clusters = sorted(_members_by_cluster(reference))
+    matchings = reference_matchings(draws, reference_index=reference_index)
     per_cluster: dict[int, dict[str, float]] = {}
     for cid in ref_clusters:
         jaccards: list[float] = []
-        for k, other in enumerate(draws):
-            if k == reference_index:
-                continue
-            matching = match_two_draws(draws[reference_index], other)
-            best = [j for a, _, j in matching.matches if a == cid]
+        for k in sorted(matchings):
+            best = [j for a, _, j in matchings[k].matches if a == cid]
             jaccards.append(best[0] if best else 0.0)
         per_cluster[cid] = {
             "mean_jaccard": float(np.mean(jaccards)) if jaccards else 0.0,

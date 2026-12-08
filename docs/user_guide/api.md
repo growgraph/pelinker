@@ -40,10 +40,11 @@ The response is `{"entities": [...]}`, one row per linked mention:
 | `itext` | Index of the document in `texts` |
 | `ichunk` | Encoder chunk the mention came from |
 | `entity_id_predicted` | The **KB-out id** of the mention's cluster (`<kb>::C0007`). This is the linker's primary output: a cluster may merge several input-KB entries or hold one sense of an entry that is split across clusters |
-| `score` | Cluster membership probability; rows below `thr_score` are dropped |
+| `score` | HDBSCAN cluster membership probability (in `compact` mode, the entity head's estimate of it); rows below `thr_score` are dropped |
 | `direction_predicted` | `forward`, `inverse` or `symmetric`, relative to the canonical relation the cluster represents. Present only when the linker was fitted with a class view (`emits_direction` in `/info`) |
 
-Mentions that fall in no cluster (HDBSCAN noise), or that a screener rejects, are
+Mentions that fall in no cluster (HDBSCAN noise, or the entity head's noise class in
+`compact` mode), or that a screener rejects, are
 abstentions: they are omitted rather than linked to the nearest entity.
 
 ### From a KB-out id to the input KB

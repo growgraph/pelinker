@@ -2,15 +2,12 @@
 
 Why this exists
 ---------------
-Compact fit distills HDBSCAN into an MLP: the clusterer is fit on the clustering
-subsample, ``approximate_predict`` extends labels to the full manifold, an MLP is
-trained on those labels, and then the clusterer is **discarded**
-(``Linker.clusterer = None``). Nothing about the student ever reached the fit report,
-and the student was trained on 100 % of the teacher's labels — so even an in-sample
-agreement number would have been circular.
-
-This module holds out a slice *before* the head is trained and scores the student
-against the teacher on it.
+Compact fit distills HDBSCAN into a head: the clusterer is fit on the clustering
+subsample, ``approximate_predict`` extends labels to the full manifold, the head is
+trained on those labels (noise included) and on the teacher's membership probability,
+and then the clusterer is **discarded** (``Linker.clusterer = None``). A head trained on
+every label would score itself in sample, so this module holds out a slice *before* the
+head is trained and scores the student against the teacher on it.
 
 Three things it measures that a naive agreement number hides
 ------------------------------------------------------------
@@ -19,14 +16,12 @@ Three things it measures that a naive agreement number hides
    ``approximate_predict`` guess. Agreement against the second kind partly measures how
    well the student imitates the teacher's *extrapolation errors*. Pooling the two hides
    which is degrading.
-2. **Forced noise.** The head is trained only on ``cluster != -1``
-   (:func:`~pelinker.linker.entity_head._non_noise_xy`), so it *structurally cannot* emit noise:
-   every mention the teacher would have abstained on gets assigned some cluster. The
-   abstain responsibility silently moves to the screeners and ``thr_score``, so we report
-   what fraction of teacher-noise rows get forced and with what confidence.
-3. **Score comparability.** The teacher's score is HDBSCAN soft membership; the
-   student's is ``max(predict_proba)``. ``thr_score`` is applied to both as if they were
-   the same quantity. Emit rates at a reference threshold say whether that holds.
+2. **Abstention.** Noise is a class of the head, so it can abstain where its teacher
+   would; noise recall and precision say whether it does, and the forced rows'
+   scores say whether ``thr_score`` would still drop the ones it misses.
+3. **Score comparability.** Both scores estimate HDBSCAN membership, and ``thr_score``
+   is applied to both as the same quantity. The score correlation and the emit rates at
+   a reference threshold say whether that holds.
 
 The holdout is grouped by ``pmid`` by default: mentions from one document are strongly
 correlated, so a plain row shuffle leaks and reports an optimistic number.
@@ -201,9 +196,9 @@ class DistillationFidelityMetrics:
     entity_agreement: float
     """Share of holdout rows where student and teacher resolve to the same entity id.
 
-    Computed over rows the **teacher** assigned to a real cluster; teacher-noise rows are
-    counted by :attr:`noise_forced_fraction` instead, since the student cannot emit noise
-    and would fail every one of them by construction.
+    Computed over rows the **teacher** assigned to a real cluster (a student abstention
+    there counts as a disagreement); teacher-noise rows are counted by
+    :attr:`noise_recall` instead.
     """
     entity_agreement_exact: float | None
     """Agreement restricted to holdout rows carrying HDBSCAN's own labels."""
@@ -218,23 +213,30 @@ class DistillationFidelityMetrics:
 
     ari_vs_teacher: float | None
     score_corr_vs_teacher: float | None
-    """Pearson correlation of student and teacher scores; low means ``thr_score`` does
-    not mean the same thing on both paths."""
+    """Pearson correlation of student score and teacher membership over the holdout;
+    low means ``thr_score`` does not mean the same thing on both paths."""
 
     noise_forced_fraction: float
-    """Share of holdout rows the teacher called noise that the student assigns anyway.
-
-    Always 1.0 while the head trains on non-noise labels only; the useful signal is the
-    accompanying score distribution — if those scores sit below ``thr_score`` the abstain
-    survives, otherwise it was lost."""
+    """Share of holdout rows the teacher called noise that the student assigns to a
+    cluster (``1 - noise_recall``; ``0.0`` when the teacher called nothing noise)."""
     n_teacher_noise: int
     forced_noise_score_median: float | None
+    """Median student score over the forced rows; below ``thr_score`` the abstention
+    survives the threshold."""
     forced_noise_score_p90: float | None
 
     emit_rate_student: float
     emit_rate_teacher: float
     emit_rate_threshold: float
     """Reference ``thr_score`` the two emit rates were measured at."""
+
+    noise_recall: float | None = None
+    """Share of teacher-noise holdout rows the student calls noise; ``None`` when the
+    teacher called no holdout row noise."""
+    noise_precision: float | None = None
+    """Share of student-noise holdout rows the teacher calls noise; ``None`` when the
+    student abstained on no holdout row."""
+    n_student_noise: int = 0
 
     def emit_rate_relative_delta(self) -> float:
         """|student - teacher| / teacher, or 0.0 when the teacher emits nothing."""
@@ -266,6 +268,9 @@ class DistillationFidelityMetrics:
             "emit_rate_teacher": _f(self.emit_rate_teacher),
             "emit_rate_threshold": _f(self.emit_rate_threshold),
             "emit_rate_relative_delta": _f(self.emit_rate_relative_delta()),
+            "noise_recall": _f(self.noise_recall),
+            "noise_precision": _f(self.noise_precision),
+            "n_student_noise": int(self.n_student_noise),
         }
 
 
@@ -302,7 +307,7 @@ def evaluate_distillation_fidelity(
     Args:
         umap_holdout: Clustering-space coordinates of the holdout rows.
         teacher_labels: HDBSCAN cluster ids for those rows (``-1`` = noise).
-        teacher_scores: HDBSCAN soft membership for those rows.
+        teacher_scores: HDBSCAN membership for those rows (``0`` on noise).
         exact_label_mask: True where ``teacher_labels`` came from HDBSCAN's own fit
             rather than ``approximate_predict``.
         cluster_entity_map: Cluster → entity map built on the **training** rows only.
@@ -337,8 +342,11 @@ def evaluate_distillation_fidelity(
         ari = float(adjusted_rand_score(teacher_labels[scored], student_labels[scored]))
 
     noise_mask = teacher_labels == -1
+    student_noise = student_labels == -1
     n_noise = int(noise_mask.sum())
-    forced_scores = student_scores[noise_mask]
+    n_student_noise = int(student_noise.sum())
+    forced = noise_mask & ~student_noise
+    forced_scores = student_scores[forced]
     return DistillationFidelityMetrics(
         student_kind=head.kind,
         holdout_grouping=grouping,
@@ -351,23 +359,30 @@ def evaluate_distillation_fidelity(
         n_holdout_approx=int(approx_mask.sum()),
         ari_vs_teacher=ari,
         score_corr_vs_teacher=_safe_corr(student_scores, teacher_scores),
-        # The head cannot emit -1, so every teacher-noise row is forced by construction;
-        # kept explicit so the number is asserted rather than assumed.
         noise_forced_fraction=(
-            0.0 if n_noise == 0 else float(np.mean(student_labels[noise_mask] != -1))
+            0.0 if n_noise == 0 else float(np.mean(~student_noise[noise_mask]))
         ),
         n_teacher_noise=n_noise,
         forced_noise_score_median=(
-            None if n_noise == 0 else float(np.median(forced_scores))
+            None if forced_scores.size == 0 else float(np.median(forced_scores))
         ),
         forced_noise_score_p90=(
-            None if n_noise == 0 else float(np.percentile(forced_scores, 90))
+            None if forced_scores.size == 0 else float(np.percentile(forced_scores, 90))
         ),
-        emit_rate_student=float(np.mean(student_scores >= emit_rate_threshold)),
+        emit_rate_student=float(
+            np.mean(~student_noise & (student_scores >= emit_rate_threshold))
+        ),
         emit_rate_teacher=float(
             np.mean((teacher_labels != -1) & (teacher_scores >= emit_rate_threshold))
         ),
         emit_rate_threshold=float(emit_rate_threshold),
+        noise_recall=(
+            None if n_noise == 0 else float(np.mean(student_noise[noise_mask]))
+        ),
+        noise_precision=(
+            None if n_student_noise == 0 else float(np.mean(noise_mask[student_noise]))
+        ),
+        n_student_noise=n_student_noise,
     )
 
 
@@ -428,6 +443,8 @@ def evaluate_gates(
             )
         )
 
+    results.extend(_optional_floor_gates(metrics, config))
+
     rel = metrics.emit_rate_relative_delta()
     ok_emit = rel <= config.max_emit_rate_rel_delta
     results.append(
@@ -443,6 +460,58 @@ def evaluate_gates(
             ),
         )
     )
+    return results
+
+
+def _optional_floor_gates(
+    metrics: DistillationFidelityMetrics, config: DistillationGateConfig
+) -> list[GateResult]:
+    """Floors on abstention and score fidelity; a bar left at ``None`` is not gated."""
+    checks: tuple[tuple[str, float | None, float | None, str], ...] = (
+        (
+            "noise_recall",
+            metrics.noise_recall,
+            config.min_noise_recall,
+            "share of teacher-noise holdout rows the student calls noise",
+        ),
+        (
+            "noise_precision",
+            metrics.noise_precision,
+            config.min_noise_precision,
+            "share of student-noise holdout rows the teacher calls noise",
+        ),
+        (
+            "score_corr_vs_teacher",
+            metrics.score_corr_vs_teacher,
+            config.min_score_corr_vs_teacher,
+            "correlation of student score with teacher membership",
+        ),
+    )
+    results: list[GateResult] = []
+    for name, observed, bound, what in checks:
+        if bound is None:
+            continue
+        value = _f(observed)
+        if value is None:
+            results.append(
+                GateResult(
+                    name=name,
+                    passed=True,
+                    observed=None,
+                    bound=bound,
+                    detail=f"{what}: undefined on this holdout; not measured",
+                )
+            )
+            continue
+        results.append(
+            GateResult(
+                name=name,
+                passed=value >= bound,
+                observed=value,
+                bound=bound,
+                detail=f"{what} {value:.4f} (bound {bound:.2f})",
+            )
+        )
     return results
 
 

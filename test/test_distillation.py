@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -151,17 +152,20 @@ def _blobs(n_clusters: int = 5, per: int = 60, seed: int = 0):
 def _metrics_for(
     X, labels, *, teacher_scores=None, exact_mask=None, seed: int = 0
 ) -> DistillationFidelityMetrics:
+    member = np.where(
+        labels == -1,
+        0.0,
+        np.ones(len(labels)) if teacher_scores is None else teacher_scores,
+    )
     head = fit_mlp_entity_head(
-        X, labels, hidden_layer_sizes=(32, 16), random_state=seed
+        X, labels, member, hidden_layer_sizes=(32, 16), random_state=seed
     )
     entities = np.array([f"e{int(c)}" if c != -1 else "zzz" for c in labels])
     return evaluate_distillation_fidelity(
         head=head,
         umap_holdout=X,
         teacher_labels=labels,
-        teacher_scores=(
-            np.ones(len(labels)) if teacher_scores is None else teacher_scores
-        ),
+        teacher_scores=member,
         exact_label_mask=(
             np.ones(len(labels), dtype=bool) if exact_mask is None else exact_mask
         ),
@@ -209,19 +213,77 @@ def test_agreement_is_none_for_a_side_with_no_rows() -> None:
     assert m.n_holdout_approx == 0
 
 
-def test_teacher_noise_rows_are_forced_and_their_scores_reported() -> None:
-    """The head cannot emit -1, so every teacher-noise row gets assigned regardless."""
+def _blobs_with_noise_region(seed: int, per: int = 200, n_noise: int = 200):
+    """Blobs plus teacher-noise rows scattered over a region no blob reaches, with
+    membership falling off from each blob's centre."""
+    rng = np.random.default_rng(seed)
+    centers = np.array([[0.0, 0.0, 0.0], [6.0, 0.0, 0.0], [0.0, 6.0, 0.0]])
+    labels = np.repeat(np.arange(len(centers)), per)
+    offsets = rng.normal(scale=0.6, size=(len(labels), 3))
+    member = np.clip(1.0 - np.linalg.norm(offsets, axis=1) / 2.5, 0.0, 1.0)
+    X_n = rng.uniform(low=[15.0, -3.0, -3.0], high=[21.0, 9.0, 3.0], size=(n_noise, 3))
+    X = np.vstack([centers[labels] + offsets, X_n])
+    y = np.concatenate([labels, np.full(n_noise, -1)])
+    m = np.concatenate([member, np.zeros(n_noise)])
+    return X, y, m
+
+
+def _holdout_metrics(seed_train: int = 0, seed_hold: int = 1):
+    X_tr, y_tr, m_tr = _blobs_with_noise_region(seed_train)
+    X_ho, y_ho, m_ho = _blobs_with_noise_region(seed_hold)
+    head = fit_mlp_entity_head(
+        X_tr, y_tr, m_tr, hidden_layer_sizes=(32, 16), random_state=0
+    )
+    entities = np.array([f"e{int(c)}" for c in y_tr])
+    return evaluate_distillation_fidelity(
+        head=head,
+        umap_holdout=X_ho,
+        teacher_labels=y_ho,
+        teacher_scores=m_ho,
+        exact_label_mask=np.ones(len(y_ho), dtype=bool),
+        cluster_entity_map=cluster_to_entity_map(entities, y_tr),
+        grouping="pmid",
+        n_groups=4,
+        emit_rate_threshold=0.3,
+        noise_label=NEG,
+    )
+
+
+def test_the_student_abstains_where_its_teacher_does() -> None:
+    m = _holdout_metrics()
+
+    assert m.n_teacher_noise == 200
+    assert m.noise_recall is not None and m.noise_recall >= 0.9
+    assert m.noise_precision is not None and m.noise_precision >= 0.9
+    assert m.noise_forced_fraction == pytest.approx(1.0 - m.noise_recall)
+    assert m.n_student_noise > 0
+    assert m.entity_agreement > 0.95
+
+
+def test_the_student_score_correlates_with_teacher_membership() -> None:
+    m = _holdout_metrics()
+
+    assert m.score_corr_vs_teacher is not None
+    assert m.score_corr_vs_teacher >= 0.75
+    assert m.emit_rate_relative_delta() <= 0.10
+
+
+def test_forced_noise_rows_report_their_scores() -> None:
+    """Teacher noise inside a blob is not separable, so some of it is forced."""
     X, labels = _blobs()
     noisy = labels.copy()
-    noisy[:30] = -1  # teacher abstains on these
+    noisy[:30] = -1
 
     m = _metrics_for(X, noisy)
 
     assert m.n_teacher_noise == 30
-    assert m.noise_forced_fraction == 1.0
-    assert m.forced_noise_score_median is not None
-    assert 0.0 <= m.forced_noise_score_median <= 1.0
-    assert m.forced_noise_score_p90 is not None
+    assert 0.0 <= m.noise_forced_fraction <= 1.0
+    if m.noise_forced_fraction > 0.0:
+        assert m.forced_noise_score_median is not None
+        assert 0.0 <= m.forced_noise_score_median <= 1.0
+        assert m.forced_noise_score_p90 is not None
+    else:
+        assert m.forced_noise_score_median is None
 
 
 def test_noise_fields_are_neutral_when_the_teacher_abstains_on_nothing() -> None:
@@ -232,17 +294,10 @@ def test_noise_fields_are_neutral_when_the_teacher_abstains_on_nothing() -> None
     assert m.n_teacher_noise == 0
     assert m.noise_forced_fraction == 0.0
     assert m.forced_noise_score_median is None
-
-
-def test_teacher_noise_rows_do_not_drag_down_entity_agreement() -> None:
-    """Agreement is scored where the teacher decided; forced noise has its own metric."""
-    X, labels = _blobs()
-    noisy = labels.copy()
-    noisy[:30] = -1
-
-    m = _metrics_for(X, noisy)
-
-    assert m.entity_agreement > 0.9
+    assert m.noise_recall is None
+    # Trained without noise, the student has no noise class to answer with.
+    assert m.n_student_noise == 0
+    assert m.noise_precision is None
 
 
 def test_emit_rate_relative_delta_and_its_zero_teacher_guard() -> None:
@@ -264,13 +319,24 @@ def test_metrics_serialize_to_json_safe_values() -> None:
     assert payload["holdout_grouping"] == "pmid"
     assert payload["entity_agreement"] is not None
     assert "emit_rate_relative_delta" in payload
+    for key in ("noise_recall", "noise_precision", "n_student_noise"):
+        assert key in payload
+
+
+def test_noise_and_score_fields_serialize_with_values() -> None:
+    payload = _holdout_metrics().to_jsonable()
+
+    assert payload["noise_recall"] is not None
+    assert payload["noise_precision"] is not None
+    assert payload["score_corr_vs_teacher"] is not None
+    assert payload["n_student_noise"] > 0
 
 
 # -------------------------------------------------------------------------- gates
 
 
 def _metrics_with(**over) -> DistillationFidelityMetrics:
-    base = dict(
+    base: dict[str, Any] = dict(
         student_kind="mlp",
         holdout_grouping="pmid",
         n_holdout=100,
@@ -353,6 +419,55 @@ def test_apply_gates_can_be_configured_to_raise() -> None:
         )
 
 
+def test_noise_and_score_bars_default_to_not_gated() -> None:
+    results = evaluate_gates(
+        _metrics_with(
+            noise_recall=0.0, noise_precision=0.0, score_corr_vs_teacher=-1.0
+        ),
+        DistillationGateConfig(),
+    )
+
+    assert {r.name for r in results} == {"entity_agreement", "emit_rate"}
+    assert all(r.passed for r in results)
+
+
+def test_set_noise_and_score_bars_gate() -> None:
+    config = DistillationGateConfig(
+        min_noise_recall=0.8, min_noise_precision=0.5, min_score_corr_vs_teacher=0.7
+    )
+
+    results = {
+        r.name: r
+        for r in evaluate_gates(
+            _metrics_with(
+                noise_recall=0.6, noise_precision=0.9, score_corr_vs_teacher=0.2
+            ),
+            config,
+        )
+    }
+
+    assert not results["noise_recall"].passed
+    assert results["noise_recall"].bound == pytest.approx(0.8)
+    assert results["noise_precision"].passed
+    assert not results["score_corr_vs_teacher"].passed
+    with pytest.raises(ValueError, match="noise_recall"):
+        apply_gates(
+            _metrics_with(noise_recall=0.6),
+            DistillationGateConfig(min_noise_recall=0.8, on_failure="raise"),
+        )
+
+
+def test_a_set_bar_on_an_undefined_measurement_passes_and_says_why() -> None:
+    results = evaluate_gates(
+        _metrics_with(noise_recall=None), DistillationGateConfig(min_noise_recall=0.9)
+    )
+
+    recall = next(r for r in results if r.name == "noise_recall")
+    assert recall.passed
+    assert recall.observed is None
+    assert "not measured" in recall.detail
+
+
 def test_gate_config_validates_its_bounds() -> None:
     with pytest.raises(ValueError, match="min_entity_agreement"):
         DistillationGateConfig(min_entity_agreement=1.5)
@@ -360,3 +475,7 @@ def test_gate_config_validates_its_bounds() -> None:
         DistillationGateConfig(max_emit_rate_rel_delta=-0.1)
     with pytest.raises(ValueError, match="on_failure"):
         DistillationGateConfig(on_failure="explode")
+    with pytest.raises(ValueError, match="min_noise_recall"):
+        DistillationGateConfig(min_noise_recall=1.5)
+    with pytest.raises(ValueError, match="min_score_corr_vs_teacher"):
+        DistillationGateConfig(min_score_corr_vs_teacher=-2.0)

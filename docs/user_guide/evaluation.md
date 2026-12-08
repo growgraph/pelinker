@@ -22,10 +22,15 @@ reads its own credential from the environment:
 | `gemini` (default) | `GEMINI_API_KEY` or `GOOGLE_API_KEY` |
 | `anthropic` | `ANTHROPIC_API_KEY` |
 | `openai` | `OPENAI_API_KEY` |
+| `openai-compatible` | `OPENAI_COMPATIBLE_API_KEY`, plus `--base-url` or `OPENAI_COMPATIBLE_BASE_URL` |
 
-Responses are cached on disk, keyed on provider, model and both prompts. Re-runs, parser
-fixes and re-scoring are free, and a finished annotation batch is reproducible from the
-cache alone.
+`openai-compatible` reaches any host that serves the OpenAI Chat Completions API, such as
+an open-weights model behind a hosted or local endpoint.
+
+Responses are cached on disk, keyed on provider, model and both prompts, and for
+`openai-compatible` also on the base URL, since one model name on two hosts can be two
+deployments. Re-runs, parser fixes and re-scoring are free, and a finished annotation
+batch is reproducible from the cache alone.
 
 ## The id space: canonical, with direction carried separately
 
@@ -316,14 +321,14 @@ uv run python run/eval/run_baselines.py \
 
 | System | What it does | Regimes |
 |--------|--------------|---------|
-| `lexical` | lemma match to KB labels — the floor | all three |
-| `encoder` | sentence-encoder cosine top-1 over `label: description` | all three (end-to-end reuses the lexical spans) |
-| `llm` | constrained choice over the KB, disk-cached | linking-only + partition |
-| `linker` | a fitted PELinker artifact, via the KB-out → KB-in bridge; the partition reads its decision on each gold span's window | all three |
-| `weak_clf` | logistic regression from the linker's mention vectors to the weak-label relation id (`--weak-clf-space`) | linking-only + partition |
-| `kmeans` | k-means in the linker's clustering space at its cluster count, and in its PCA space at the cluster count and at the number of modelled relations | linking-only (via each cluster's dominant weak label) + partition |
+| `lexical` | lemma match to KB labels — the floor | R1, R2, E2E |
+| `encoder` | sentence-encoder cosine top-1 over `label: description` | R1, R2, E2E (E2E reuses the lexical spans) |
+| `llm` | constrained choice over the KB, disk-cached | R1, R2 |
+| `linker` | a fitted PELinker artifact; R1 and R2 read its decision on each gold span's own window, and R2 and E2E project its clusters through the dominant map | R1, R2, E2E |
+| `weak_clf` | logistic regression from the linker's mention vectors to the weak-label relation id (`--weak-clf-space`) | R1, R2 |
+| `kmeans` | k-means in the linker's clustering space at its cluster count, and in its PCA space at the cluster count and at the number of modelled relations | R1, R2 (via each cluster's dominant weak label) |
 | `agglomerative` | Ward clustering in the PCA space at the same two k (`--agglomerative-max-rows` caps the tree) | as `kmeans` |
-| `kb_label_merge` | KB relations folded by TF-IDF similarity of label and description (`--kb-merge-min-similarity`), no corpus; each mention takes the group of its lexical id | partition |
+| `kb_label_merge` | KB relations folded by TF-IDF similarity of label and description (`--kb-merge-min-similarity`), no corpus; each mention takes the group of its lexical id | R1 |
 
 `linker` and the embedding baselines (`weak_clf`, `kmeans`, `agglomerative`) need
 `--model-path`; the embedding baselines also need `--embeddings`, the weak-labelled
@@ -331,18 +336,84 @@ mention parquet(s) the linker was fitted on (`--min-mentions-per-entity`,
 `--max-train-rows` and `--seed` control the training rows). They read each gold span's
 vector from the window the linker decides on, and propose no spans of their own.
 
-Three regimes are reported separately (`--regimes`). **End-to-end** scores span detection
-and linking together. **Linking-only** gives the system the gold spans, isolating the id
-decision from span proposal. **Partition** reads the system's answers on the gold spans as
-a partition and scores it against the gold classes under `--reference` (`kb`, or
-`adj_syn` / `adj_syn_sub` with `--equivalences`) at each of `--granularities`: B-cubed,
-homogeneity / completeness, AMI and ARI, with abstentions as singletons.
+Three regimes are reported separately (`--regimes r1,r2,e2e`, default all):
+
+- **R1, partition**: the system's answers on the gold spans, read as a partition and
+  scored against the gold classes at each of `--granularities`. Headline columns count
+  an abstention as a singleton (B-cubed, homogeneity / completeness, V-measure, AMI,
+  ARI); `covered_*` columns leave abstentions out, beside `coverage`. With
+  `--sample-manifest` (`doc_id,p_incl`), B-cubed, homogeneity, completeness and coverage
+  are weighted by `1/p_incl`.
+- **R2, linking**: each answer as a KB link. `strict_*` compares canonical ids;
+  `t_hat_*` counts an answer right when the reference folds it and the gold id into one
+  class; `merge_cost` is the gap. A clustering system is read through its dominant map:
+  the top component of its composition after converse members are folded together, read
+  from the complete `entity_membership`, with `dominant_margin` = top-1 − top-2 share.
+  `--margin-cut` counts an answer below the cut as an abstention (unset: no cut).
+  `reldir_*` also requires the direction, for systems that emit one.
+- **E2E**: span proposal plus linking on raw text.
+
+R1 and R2 rows are given per slice: `all`, `modelled` (gold ids the system can emit) and
+`min<N>` (classes with at least `--min-class-mentions` gold mentions, default 5); R2 adds
+`margin[lo,hi)` strata. Every system is scored under each `--reference`:
+
+| Reference | Gold classes | Needs |
+|-----------|--------------|-------|
+| `kb` | converse members folded onto their canonical member (the KB as given) | — |
+| `adj_syn` | plus KB-implied identities, adjudicated synonyms and senses | `--equivalences`, `--adjudication`, `--senses` (at least one) |
+| `adj_syn_sub` | plus adjudicated subsumption | as `adj_syn` |
+
+`--equivalences` and `--adjudication` share the format `entity_id,equivalent_to,tier,note`
+(`--adjudication` takes only `synonym` / `subsumption` rows). `--senses` is
+`itext,a,b,entity_id,sense,note`: one row per gold span of a polysemous relation, with
+`itext` the document's position in the gold file; each row must match a gold span of that
+id.
 
 Configure the `llm` baseline with a model that did **not** annotate the gold, or the
 comparison is circular. Nothing enforces this.
 
-Results go to `baseline_results.json` / `.csv` under `--report-dir`. Keep that directory
-outside the repository: measured numbers belong with the measurement writeup.
+### The KB-constrained LLM linker
+
+`run/eval/link_llm.py` (library: `pelinker.eval.llm_linker.KbLlmLinker`) links the gold
+spans with an LLM, one request per document:
+
+- The system prompt is the annotation catalog of canonical relations, each line led by
+  its id. The document is marked up as data between `<document>` tags, with each gold span
+  marked in place as `⟦n: text⟧`.
+- For every span the model answers a canonical id and a direction (`forward` /
+  `inverse`), or `null` to abstain. A relation marked symmetric gets `symmetric`.
+- Answers are validated, not repaired. Each abstention keeps its cause in `status`:
+  `abstained` (the model said none fits), `invalid_id` (an id outside the catalog),
+  `missing`, `duplicate` and `unparsable`. An oriented relation answered without a usable
+  direction keeps its id, with no direction.
+
+Size the run first, then run it:
+
+```bash
+uv run python run/eval/link_llm.py \
+  --gold <workdir>/gold/gold.verified.json \
+  --kb-csv-path data/derived/properties.synthesis.2.pairs.csv \
+  --output-path <workdir>/eval-runs/<run-name>/llm_links.json \
+  --provider openai-compatible --model <model-id> --base-url <url> \
+  --dry-run          # drop it to run; --limit 3 for a first paid try
+```
+
+`--dry-run` renders every request and logs approximate token counts without calling the
+model. The output holds counts per status and one record per span. A document cut off at
+`--max-tokens` is listed under `truncated` and left out, and the command exits with an
+error. Nothing is cached for it, so a re-run with a larger limit retries only those
+documents. Responses are cached under `--cache-dir` (default: `.llm_cache` beside the
+output), so scoring the same configuration later costs nothing.
+
+To score it, run `run_baselines.py` with `--systems llm_linker` and the same
+`--llm-provider`, `--llm-model`, `--llm-base-url` and `--llm-cache-dir`: it replays the
+cache and scores the answers in R1 and R2 (direction included) beside the other systems.
+
+Results go to `r1`, `r2` and `e2e` (`.json` + `.csv`, one row per system × reference ×
+slice) under `--report-dir`; `r1.json` also holds the gold class sizes. Running `linker`
+also writes `rho_gold.json`, the KB-out catalog composed from gold spans (keys are
+canonical ids), and its rows `rho_gold.assignments.csv`. Keep that directory outside the
+repository: measured numbers belong with the measurement writeup.
 
 ## Step 6 — corpus and gold statistics
 
@@ -360,8 +431,10 @@ to `dataset_stats.json`.
 
 - `entity_accuracy` is **undefined**, not zero, when `n_id_comparable` is 0 — most often
   because a linker artifact emitted minted KB-out ids and no id bridge was available.
-- `accuracy_overall` in the linking-only regime counts abstentions as wrong;
-  `accuracy_on_predicted` does not. Report both, or the headline flatters whichever system
+- `strict_accuracy` and `t_hat_accuracy` in R2 count abstentions as wrong; the
+  `*_on_linked` columns do not. Report both, or the headline flatters whichever system
   abstains most.
-- Direction is annotated in gold but not scored by the baselines: they assign an id and
-  nothing else.
+- `strict` and `t_hat` coincide under `kb`, and for any system whose answers no
+  equivalence folds; print both for every system.
+- `reldir_*` is empty for a system with no direction output (most baselines, and a linker
+  fitted without a class view).

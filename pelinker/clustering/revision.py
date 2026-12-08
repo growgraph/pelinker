@@ -24,19 +24,27 @@ clusters is still spread over them.
 Splits are counted per class, which is the ``(relation, direction)`` pair when directions
 are known. Mentions of one relation in two voices landing in two clusters is therefore
 not a split: it is the separation a direction-aware clustering should make.
+
+Across stability draws, :func:`persistent_proposals` counts how many draws each merge and
+split of a reference draw recurs in, through the cluster matching of
+:mod:`pelinker.clustering.stability`. :func:`sample_exemplars` draws the mentions an
+adjudicator reads for one entity in one cluster.
 """
 
 from __future__ import annotations
 
+import hashlib
 import pathlib
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
 
 from pelinker.clustering.composition import HDBSCAN_NOISE_CLUSTER_ID
+from pelinker.clustering.stability import PairMatching
 from pelinker.kb.classes import (
     DIRECTION_FORWARD,
     DIRECTION_INVERSE,
@@ -226,27 +234,39 @@ def key_shares(clusters: Iterable[int], keys: Iterable[str]) -> list[KeyShare]:
         clusters: Cluster id per mention; noise (``-1``) rows are dropped.
         keys: Key per mention, aligned with ``clusters``.
     """
-    frame = pd.DataFrame(
-        {
-            "cluster": np.asarray(list(clusters), dtype=np.int64),
-            "key": [str(k) for k in keys],
-        }
+    counts = Counter(
+        (int(cluster), str(key)) for cluster, key in zip(clusters, keys, strict=True)
     )
-    frame = frame.loc[frame["cluster"] != HDBSCAN_NOISE_CLUSTER_ID]
-    if frame.empty:
-        return []
-    cells = frame.groupby(["cluster", "key"], sort=True).size()
-    cluster_total = frame.groupby("cluster").size()
-    key_total = frame.groupby("key").size()
+    return shares_from_counts(counts)
+
+
+def shares_from_counts(counts: Mapping[tuple[int, str], int]) -> list[KeyShare]:
+    """:func:`key_shares` from mention counts per ``(cluster, key)`` cell.
+
+    For producers that keep counts, not mentions (a fitted catalog). Noise cells and
+    empty cells are dropped before the shares are taken.
+    """
+    if any(int(n) < 0 for n in counts.values()):
+        raise ValueError("mention counts must be non-negative")
+    cells = {
+        (int(cluster), str(key)): int(n)
+        for (cluster, key), n in counts.items()
+        if int(cluster) != HDBSCAN_NOISE_CLUSTER_ID and int(n) > 0
+    }
+    cluster_total: dict[int, int] = {}
+    key_total: dict[str, int] = {}
+    for (cluster, key), n in cells.items():
+        cluster_total[cluster] = cluster_total.get(cluster, 0) + n
+        key_total[key] = key_total.get(key, 0) + n
     return [
         KeyShare(
-            cluster_id=int(cluster),
-            key=str(key),
-            n_mentions=int(n),
+            cluster_id=cluster,
+            key=key,
+            n_mentions=n,
             within=float(n) / float(cluster_total[cluster]),
             capture=float(n) / float(key_total[key]),
         )
-        for (cluster, key), n in cells.items()
+        for (cluster, key), n in sorted(cells.items())
     ]
 
 
@@ -271,8 +291,15 @@ def find_merges(
     thresholds: RevisionThresholds,
 ) -> tuple[Merge, ...]:
     """Clusters holding two or more relations as components."""
+    return merges_from_shares(key_shares(clusters, relations), thresholds)
+
+
+def merges_from_shares(
+    shares: Iterable[KeyShare], thresholds: RevisionThresholds
+) -> tuple[Merge, ...]:
+    """:func:`find_merges` over precomputed relation shares."""
     by_cluster: dict[int, list[KeyShare]] = {}
-    for share in key_shares(clusters, relations):
+    for share in shares:
         if _is_component(share, thresholds):
             by_cluster.setdefault(share.cluster_id, []).append(share)
     return tuple(
@@ -292,8 +319,15 @@ def find_splits(
     thresholds: RevisionThresholds,
 ) -> tuple[Split, ...]:
     """Classes spread over two or more clusters (mention and capture floors only)."""
+    return splits_from_shares(key_shares(clusters, class_keys), thresholds)
+
+
+def splits_from_shares(
+    shares: Iterable[KeyShare], thresholds: RevisionThresholds
+) -> tuple[Split, ...]:
+    """:func:`find_splits` over precomputed class shares."""
     by_key: dict[str, list[KeyShare]] = {}
-    for share in key_shares(clusters, class_keys):
+    for share in shares:
         if _is_split_piece(share, thresholds):
             by_key.setdefault(share.key, []).append(share)
     return tuple(
@@ -502,4 +536,245 @@ def load_polarity_pairs(
     return polarity_pairs_from_frame(
         pd.read_csv(path),
         canonical_label=None if classes is None else classes.canonical_label,
+    )
+
+
+ProposalKind = Literal["merge", "split"]
+
+
+@dataclass(frozen=True)
+class ProposalPersistence:
+    """How many stability draws one proposal of the reference draw recurs in.
+
+    Attributes:
+        kind: ``merge`` (a pair of relations) or ``split`` (one class).
+        keys: The two relations of a merge, sorted; the one class key of a split.
+        reference_cluster_ids: Reference-draw clusters the proposal was found in.
+        draws: Draw indices the proposal occurs in, the reference draw included.
+        n_draws: Draws compared, the reference draw included.
+        min_draws: Occurrences a persistent proposal needs.
+    """
+
+    kind: ProposalKind
+    keys: tuple[str, ...]
+    reference_cluster_ids: tuple[int, ...]
+    draws: tuple[int, ...]
+    n_draws: int
+    min_draws: int
+
+    @property
+    def n_occurrences(self) -> int:
+        return len(self.draws)
+
+    @property
+    def persistent(self) -> bool:
+        return self.n_occurrences >= self.min_draws
+
+    def to_jsonable(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "keys": ";".join(self.keys),
+            "reference_cluster_ids": ";".join(
+                str(c) for c in self.reference_cluster_ids
+            ),
+            "draws": ";".join(str(d) for d in self.draws),
+            "n_occurrences": self.n_occurrences,
+            "n_draws": self.n_draws,
+            "min_draws": self.min_draws,
+            "persistent": self.persistent,
+        }
+
+
+def _matched_clusters(matching: PairMatching, floor: float) -> dict[int, int]:
+    """Reference cluster → its match in the other draw, at or above ``floor``."""
+    return {a: b for a, b, j in matching.matches if j >= floor}
+
+
+def _merge_pairs(report: RevisionReport) -> dict[tuple[str, str], set[int]]:
+    """Every pair of relations two components of one merge form → those clusters."""
+    pairs: dict[tuple[str, str], set[int]] = {}
+    for merge in report.merges:
+        members = merge.relations
+        for i, a in enumerate(members):
+            for b in members[i + 1 :]:
+                pairs.setdefault((a, b), set()).add(merge.cluster_id)
+    return pairs
+
+
+def persistent_proposals(
+    per_draw: Sequence[RevisionReport],
+    matchings: Mapping[int, PairMatching],
+    *,
+    reference_index: int = 0,
+    jaccard_floor: float = 0.5,
+    min_draws: int = 4,
+) -> tuple[ProposalPersistence, ...]:
+    """Count the stability draws each merge and split of the reference draw recurs in.
+
+    A merge of relations ``{A, B}`` in reference cluster ``c`` occurs in draw ``j``
+    when the cluster of ``j`` matched to ``c`` at or above ``jaccard_floor`` is a merge
+    holding both ``A`` and ``B`` as components. A split of class ``K`` over reference
+    clusters ``S`` occurs in draw ``j`` when ``j`` splits ``K`` over at least two
+    clusters matched to clusters of ``S``. Both use the events of
+    :func:`analyze_revision` as they are, so one definition of a merge and a split holds
+    in every draw. The reference draw counts as an occurrence; proposals found only in
+    other draws are not reported.
+
+    Args:
+        per_draw: :func:`analyze_revision` of each draw, all under the same thresholds.
+        matchings: Draw index → :func:`pelinker.clustering.stability.match_two_draws`
+            of the reference draw (side ``a``) against that draw, for every other draw.
+        reference_index: Draw whose proposals are counted.
+        jaccard_floor: Overlap at or above which two clusters are the same cluster.
+        min_draws: Occurrences, reference included, a persistent proposal needs.
+
+    Returns:
+        Merges by pair, then splits by class key.
+    """
+    n = len(per_draw)
+    if not 0 <= reference_index < n:
+        raise ValueError(f"reference_index {reference_index} is not a draw of {n}")
+    expected = set(range(n)) - {reference_index}
+    if set(matchings) != expected:
+        raise ValueError(
+            f"matchings must cover every draw but the reference: expected "
+            f"{sorted(expected)}, got {sorted(matchings)}"
+        )
+    if not 1 <= min_draws <= n:
+        raise ValueError(f"min_draws must be in [1, {n}], got {min_draws}")
+    if not 0.0 < jaccard_floor <= 1.0:
+        raise ValueError(f"jaccard_floor must be in (0, 1], got {jaccard_floor}")
+
+    reference = per_draw[reference_index]
+    matched = {
+        j: _matched_clusters(matching, jaccard_floor)
+        for j, matching in matchings.items()
+    }
+    merge_pairs = {j: _merge_pairs(per_draw[j]) for j in expected}
+    split_clusters = {
+        j: {s.key: set(s.cluster_ids) for s in per_draw[j].splits} for j in expected
+    }
+
+    out: list[ProposalPersistence] = []
+    for pair, clusters in sorted(_merge_pairs(reference).items()):
+        draws = [reference_index]
+        for j in sorted(expected):
+            targets = {matched[j][c] for c in clusters if c in matched[j]}
+            if targets & merge_pairs[j].get(pair, set()):
+                draws.append(j)
+        out.append(
+            ProposalPersistence(
+                kind="merge",
+                keys=pair,
+                reference_cluster_ids=tuple(sorted(clusters)),
+                draws=tuple(sorted(draws)),
+                n_draws=n,
+                min_draws=min_draws,
+            )
+        )
+    for split in reference.splits:
+        draws = [reference_index]
+        for j in sorted(expected):
+            targets = {matched[j][c] for c in split.cluster_ids if c in matched[j]}
+            if len(targets & split_clusters[j].get(split.key, set())) >= 2:
+                draws.append(j)
+        out.append(
+            ProposalPersistence(
+                kind="split",
+                keys=(split.key,),
+                reference_cluster_ids=split.cluster_ids,
+                draws=tuple(sorted(draws)),
+                n_draws=n,
+                min_draws=min_draws,
+            )
+        )
+    return tuple(out)
+
+
+EXEMPLAR_RANK_COLUMN = "exemplar_rank"
+EXEMPLAR_SAMPLING_COLUMN = "sampling"
+SAMPLING_UNIFORM = "uniform"
+DEFAULT_SCORE_COLUMN = "cluster_score"
+
+
+def _exemplar_rng(seed: int, cluster: int | None, entity: str) -> np.random.Generator:
+    text = f"{seed}\x1f{cluster}\x1f{entity}"
+    digest = hashlib.sha256(text.encode("utf-8")).digest()
+    return np.random.default_rng(int.from_bytes(digest[:8], "big"))
+
+
+def sample_exemplars(
+    assignments: pd.DataFrame,
+    cluster: int | None,
+    entity: str,
+    k: int = 10,
+    *,
+    stratify_by: str = DEFAULT_SCORE_COLUMN,
+    entity_column: str = "entity",
+    cluster_column: str = "cluster",
+    seed: int = 0,
+) -> pd.DataFrame:
+    """Up to ``k`` mentions of ``entity`` in ``cluster``, spread over a per-mention score.
+
+    With a ``stratify_by`` column, the candidates are ranked by score (highest first),
+    cut into ``k`` strata of equal size, and one mention is drawn per stratum, so the
+    exemplars run from a cluster's core to its edge. Without that column the draw is
+    uniform. Every returned row says which in :data:`EXEMPLAR_SAMPLING_COLUMN`
+    (``stratified:<column>`` or ``uniform``) and carries its order in
+    :data:`EXEMPLAR_RANK_COLUMN`. All candidates are returned when there are at most
+    ``k``. The draw is fixed by the seed, the cluster and the entity.
+
+    Args:
+        assignments: Mention rows.
+        cluster: The cluster to draw from; ``None`` draws from every row of the entity.
+        entity: Value of ``entity_column`` to draw.
+        k: Exemplars wanted.
+        stratify_by: Per-mention score column (cluster membership score).
+        entity_column: Column holding the entity (a label, a relation, a class key).
+        cluster_column: Column holding the cluster.
+        seed: Fixes the draw.
+
+    Raises:
+        ValueError: ``k`` below 1, a missing column, or a candidate with no score.
+    """
+    if k < 1:
+        raise ValueError(f"k must be >= 1, got {k}")
+    if entity_column not in assignments.columns:
+        raise ValueError(f"assignments have no {entity_column!r} column")
+    mask = assignments[entity_column].astype(str) == str(entity)
+    if cluster is not None:
+        if cluster_column not in assignments.columns:
+            raise ValueError(f"assignments have no {cluster_column!r} column")
+        mask &= assignments[cluster_column].astype(int) == int(cluster)
+    candidates = assignments.loc[mask].reset_index(drop=True)
+    rng = _exemplar_rng(seed, cluster, str(entity))
+    stratified = stratify_by in assignments.columns
+    if stratified:
+        scores = pd.to_numeric(candidates[stratify_by], errors="coerce")
+        if scores.isna().any():
+            raise ValueError(
+                f"{int(scores.isna().sum())} candidate mentions have no {stratify_by!r}"
+            )
+        order = np.argsort(-scores.to_numpy(dtype=float), kind="stable")
+        if len(order) <= k:
+            picked = order
+        else:
+            picked = np.array(
+                [int(rng.choice(stratum)) for stratum in np.array_split(order, k)]
+            )
+        sampling = f"stratified:{stratify_by}"
+    else:
+        positions = np.arange(len(candidates))
+        picked = (
+            positions
+            if len(positions) <= k
+            else rng.choice(positions, size=k, replace=False)
+        )
+        sampling = SAMPLING_UNIFORM
+    out = candidates.iloc[list(picked)].reset_index(drop=True)
+    return out.assign(
+        **{
+            EXEMPLAR_RANK_COLUMN: np.arange(len(out)),
+            EXEMPLAR_SAMPLING_COLUMN: sampling,
+        }
     )

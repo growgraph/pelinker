@@ -8,10 +8,15 @@ import pandas as pd
 import pytest
 
 from pelinker.eval.reference import (
+    combine_equivalences,
     fold_map,
     folded_symmetric_ids,
+    load_adjudicated_merges,
     load_equivalences,
+    load_reference,
+    load_senses,
 )
+from pelinker.kb.ground_truth import GtSpan
 
 _REPO = Path(__file__).resolve().parents[1]
 
@@ -113,3 +118,63 @@ def test_the_shipped_equivalences_load_against_the_pairs_kb() -> None:
 
     assert fold["PEL.000040"] == "PEL.000002"
     assert fold["PEL.000041"] == "PEL.000003"
+
+
+def test_adjudicated_merges_take_only_verdict_tiers(tmp_path: Path) -> None:
+    merges = load_adjudicated_merges(
+        _equivalences(tmp_path, [("X.1", "R.1", "subsumption")]), kb=_kb()
+    )
+    assert list(merges["tier"]) == ["subsumption"]
+
+    with pytest.raises(ValueError, match="not adjudicated"):
+        load_adjudicated_merges(
+            _equivalences(tmp_path, [("S.1c", "S.1", "kb_implied")]), kb=_kb()
+        )
+
+
+def test_combined_tiers_refuse_an_id_with_two_targets(tmp_path: Path) -> None:
+    tier1 = load_equivalences(_equivalences(tmp_path, [("S.1c", "S.1", "kb_implied")]))
+    tier2 = load_equivalences(_equivalences(tmp_path, [("S.1c", "X.1", "synonym")]))
+
+    with pytest.raises(ValueError, match="more than one target"):
+        combine_equivalences(tier1, tier2)
+
+
+def _senses(tmp_path: Path, rows: list[tuple[int, int, int, str, str]]) -> Path:
+    path = tmp_path / "senses.csv"
+    pd.DataFrame(rows, columns=["itext", "a", "b", "entity_id", "sense"]).assign(
+        note=""
+    ).to_csv(path, index=False)
+    return path
+
+
+def test_senses_split_a_relation_by_gold_span(tmp_path: Path) -> None:
+    spans = [
+        GtSpan(itext=0, a=0, b=4, entity_id="R.1"),
+        GtSpan(itext=1, a=5, b=9, entity_id="R.1"),
+    ]
+    senses = load_senses(
+        _senses(tmp_path, [(0, 0, 4, "R.1", "1"), (1, 5, 9, "R.1", "2")]), spans=spans
+    )
+    reference = load_reference(_kb(), "adj_syn", senses=senses)
+
+    assert senses == {(0, 0, 4): "1", (1, 5, 9): "2"}
+    assert (
+        reference.class_of("R.1", "forward", granularity="relation", span=(1, 5, 9))
+        == "R.1#2"
+    )
+
+
+@pytest.mark.parametrize(
+    "rows, match",
+    [
+        ([(0, 0, 4, "R.1", "")], "empty sense"),
+        ([(0, 0, 4, "R.1", "1"), (0, 0, 4, "R.1", "2")], "twice"),
+        ([(0, 0, 4, "X.1", "1")], "not a gold span"),
+        ([(3, 0, 4, "R.1", "1")], "not a gold span"),
+    ],
+)
+def test_malformed_senses_are_refused(tmp_path: Path, rows, match) -> None:
+    spans = [GtSpan(itext=0, a=0, b=4, entity_id="R.1")]
+    with pytest.raises(ValueError, match=match):
+        load_senses(_senses(tmp_path, rows), spans=spans)

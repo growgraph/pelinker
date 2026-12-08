@@ -26,6 +26,8 @@ run/
 │   ├── compact_predict_study.py    # Legacy vs compact (manifold + MLP) quality/size gates
 │   ├── direction_diagnostic.py     # Where voice/direction is lost (encoder vs supervision)
 │   ├── revision_curve.py           # Merges / splits / direction mixing per min_cluster_size
+│   ├── revision_controls.py        # Polarity violations + KB-implied merges of a catalog
+│   ├── revision_persistence.py     # Merge/split proposals that recur across draws, per size
 │   ├── weak_label_check.py         # Acceptance check for stage-(A) weak labels
 │   ├── oov_analysis.py             # Fit report + OOV mention dump → PDF figures
 │   ├── replot_fit.py               # Re-render figures from an existing fit report
@@ -34,7 +36,9 @@ run/
     ├── sample_gold.py              # Eligibility gate + stratified sample, grown in batches
     ├── audit_sample.py             # Sample soundness + KB coverage, after every batch
     ├── annotate_llm.py             # LLM pre-annotation of predicate mentions
+    ├── link_llm.py                 # KB-constrained LLM linking of the gold spans
     ├── gold_review_sheet.py        # Review TSV round trip + Cohen's κ
+    ├── revision_sheet.py           # Blind merge / split adjudication → tier-2 reference
     ├── run_baselines.py            # Linker + reference, embedding and KB-only baselines
     ├── dataset_stats.py            # Corpus, KB, fit-report and gold statistics
     └── prompts/                    # Annotation prompt templates
@@ -174,14 +178,26 @@ credential.
 | 2 | `eval/annotate_llm.py` | `gold.llm-a.json` + a rejection report |
 | 3 | `eval/annotate_llm.py` with another model family, `--roles primary,double` | `gold.llm-b.json` |
 | 4 | `eval/gold_review_sheet.py` `agreement` / `export` → adjudicate → `import` | κ, `review.tsv`, `gold.verified.json` |
-| 5 | `eval/run_baselines.py` | `baseline_results.{json,csv}` |
+| 5 | `eval/run_baselines.py` (`--regimes r1,r2,e2e`, `--reference kb,adj_syn,adj_syn_sub`) | `r1`/`r2`/`e2e` `.{json,csv}`, `rho_gold.json` for the linker |
 | 6 | `eval/dataset_stats.py` | `dataset_stats.json` |
+| 7 | `eval/revision_sheet.py` `export` → verdicts and glosses → `export-senses` → senses → `import` | `merges.tsv`, `splits.tsv`, `senses.tsv`, a κ copy; tier-2 `equivalences.tier2.csv` and `senses.csv` |
 
 Two invariants hold throughout: every step consumes the **pairs** KB (a KB without
 `is_canonical` is refused rather than tolerated), and ids are compared in canonical space
 on both sides, so a converse-member answer counts as the relation it names. Point
 `--report-dir` outside the repository — measured numbers belong with the measurement
 writeup.
+
+Step 7 adjudicates proposed KB revisions blind to what proposed them. `export` reads the
+blind sheet of `pelinker.kb.pair_pool.export_pool` (never its key), mention rows and their
+texts for about ten exemplars per side, and optional split candidates with the clustering's
+labels. Merge verdicts are `synonym` / `subsumption` (with `broader`) / `distinct` /
+`polarity` / `undecidable-in-text`; split verdicts `polysemy` (with sense glosses) /
+`topic` / `voice-syntax` / `register`. `export-senses` then lists the gold mentions of each
+polysemous relation, without clusters, to assign to the glosses. `import` writes the
+accepted merges and senses as tier 2 for `pelinker.eval.reference.load_reference`, and κ
+against the second adjudicator's copy; `agreement` prints that κ alone. File formats: the
+script's docstring.
 
 ## Embedding Scripts
 
@@ -286,7 +302,7 @@ Hydra’s **`hydra.output_subdir`** defaults to **`null`** here (no `.hydra` fol
 | `pipeline` | `embed_only` | Which stages run: `embed_only`, `fit_only`, `both`, `auto`. |
 | `pca_components` | *(unset)* | PCA dimensionality before UMAP; unset takes `selection_report`'s value, else 100. |
 | `umap_dim` | *(unset)* | UMAP output dimension for clustering; unset takes `selection_report`'s value, else 8. |
-| `predict_mode` | `compact` | `compact` (manifold + MLP entity head distilled from the HDBSCAN clusters) or `legacy` (manifold + HDBSCAN `approximate_predict`). The fit clusters with HDBSCAN either way. |
+| `predict_mode` | `compact` | `compact` (manifold + MLP entity head distilled from the HDBSCAN clusters) or `legacy` (manifold + HDBSCAN `approximate_predict`). The fit clusters with HDBSCAN either way. The compact head has a noise class, so it abstains where HDBSCAN would, and its score regresses HDBSCAN's membership probability, so `thr_score` means the same in both modes. |
 | `manifold_kind` | *(unset)* | `umap` (standard UMAP; new points go through `transform`) or `parametric` (ParametricUMAP, `compact` only, opt-in). Unset is `umap`; never taken from `selection_report` (a mismatch with the search's manifold is warned about). |
 | `skip_umap` | *(unset)* | `true` clusters the PCA output directly, with no UMAP stage; both predict modes then run in PCA space. Unset takes `selection_report`'s value, else `false`. Recorded in `linker_fit.kb_out.json` under `provenance.fit` (`skip_umap`, `umap_dim: 0`). |
 | `screener_kind` | `lda` | Negative screener: `lda` or `svm`; persisted on the artifact. |
@@ -312,10 +328,11 @@ Hydra’s **`hydra.output_subdir`** defaults to **`null`** here (no `.hydra` fol
 | `entity_head_holdout_fraction` | `0.15` | Rows withheld from entity-head training to measure distillation fidelity. `0.0` trains on every row and skips the measurement (reproduces pre-fidelity artifacts). |
 | `entity_head_holdout_group_col` | `pmid` | Column kept whole across the holdout split; mentions from one document are correlated, so a row-level split inflates measured agreement. |
 | `distillation_gates_enabled` | `true` | Check the fitted head against `distillation_min_entity_agreement` (0.95) and `distillation_max_emit_rate_rel_delta` (0.10). |
+| `distillation_min_noise_recall`, `distillation_min_noise_precision`, `distillation_min_score_corr` | *(unset)* | Floors on the head's noise recall and precision and on its score's correlation with HDBSCAN membership. Unset, they are reported in `distillation_fidelity` but not gated. |
 | `distillation_on_failure` | `warn` | `warn` keeps the model and records the breach in the report; `raise` aborts the fit. |
 | **`model_path`** | *(required to fit)* | Base path `Linker.dump` writes to; `.gz` is appended for you. |
 | **`report_path`** | *(required to fit)* | Directory for `linker_fit.clustering_report.json.gz`, `linker_fit.cluster_composition.json.gz` and `linker_fit.kb_out.json`. |
-| `entity_head_hidden_layers` | `[256, 128, 128]` | MLP hidden sizes for `compact` mode. |
+| `entity_head_hidden_layers` | `[256, 128, 128]` | Hidden sizes of the `compact` head's classifier and membership regressor. |
 | `use_gpu` | `false` | GPU for transformer encoding when embedding the corpus. |
 | `input_buffer_rows` | `1000` | Stage (A): rows per pandas read pass over the text table (I/O buffer; does **not** control GPU memory). |
 | `encoder_batch_size` | `200` | Stage (A): table rows per encoder forward pass—**lower this if the GPU runs out of memory**. |
@@ -481,9 +498,9 @@ Measures the quality of embeddings obtained from stage (A) by evaluating cluster
 
 Compares **legacy** (UMAP + HDBSCAN `approximate_predict`) vs **compact** (manifold + MLP entity head) on one embeddings parquet.
 
-- **Arms**: A legacy, B compact on ParametricUMAP (`manifold_kind=parametric`, opt-in), C iso-manifold, D iso-head (standard UMAP + MLP, the compact default), E LinearSVC underfit control. `summary.json` gates B.
-- **Gates**: entity-id agreement vs A ≥ 0.95, emit-rate within ±10%, size ≤ 15 MB or ≥5× smaller, latency ≤ 1.5× A
-- **Split**: 65/15/20 train/tune/holdout, **grouped by `pmid`** via `pelinker.linker.distillation.grouped_holdout_split`. It was a plain row shuffle before, which put mentions of the same document on both sides and made every agreement number optimistic.
+- **Arms**: A legacy, B compact on ParametricUMAP (`manifold_kind=parametric`, opt-in), C iso-manifold, D iso-head (standard UMAP + MLP, the compact default), E LinearSVC underfit control. `summary.json` gates D. The parametric arms need `--extra parametric`.
+- **Gates**: entity-id agreement vs A ≥ 0.95, emit rate at `--emit-threshold` (0.3) within ±10% of A's, size ≤ 15 MB or ≥5× smaller, latency ≤ 1.5× A. Reported under `checks`, not gated: D's noise recall and precision against A, and the correlation of its score with A's membership.
+- **Split**: 80/20 train/holdout, **grouped by `pmid`** via `pelinker.linker.distillation.grouped_holdout_split`, so mentions of one document never straddle it.
 - **Outputs**: `arms.csv`, `summary.json` with explicit pass/fail under `--report-dir`
 - **Example**: `uv run python run/analysis/compact_predict_study.py --embeddings-parquet … --report-dir …`
 - **Run it before trusting `predict_mode=compact` on your data.** The arms are built so a
@@ -644,6 +661,49 @@ Writes `revision_curve.csv` (one row per size), `revision_events.csv` (one row p
 `revision_curve.json`, and `revision_grid_labels.parquet`: the cluster of every mention
 `(pmid, itext, a_abs, b_abs)` at every grid size, where `--persist-labels` keeps only the
 chosen size.
+
+### `revision_controls.py`
+
+Two controls for any fitted catalog, with the merge definition of `revision_curve.py`:
+- **polarity violations**: merges of relations listed opposite in `--polarity-pairs`
+  (default `data/derived/polarity_pairs.csv`; the run stops if the file is missing);
+- **tier-1 merges**: each `kb_implied` identity of `--equivalences` reported as `merged`,
+  `not_merged` or `folded` (already one relation in the class view).
+
+Counts come from the catalog's entity membership; `--grid-labels` adds every size of a
+`revision_grid_labels.parquet`.
+
+```bash
+uv run python run/analysis/revision_controls.py \
+  --kb-out <report>/linker_fit.kb_out.json \
+  --grid-labels <workdir>/revision-curve/revision_grid_labels.parquet \
+  --class-kb-path data/derived/properties.synthesis.2.pairs.csv \
+  --report-dir <workdir>/revision-controls
+```
+
+Writes `revision_controls.json` (counts per source) and `revision_controls_events.csv`.
+
+### `revision_persistence.py`
+
+Which merge and split proposals recur across bootstrap draws, at each `min_cluster_size`.
+Run `revision_curve.py` once per draw (`--sample-index k`, the same
+`--clustering-sample-rows` and grid), then pass every draw's
+`revision_grid_labels.parquet`. Per size, each draw's clusters are matched to the
+reference draw's by member overlap (`--jaccard-floor`, 0.5). A reference-draw merge of
+relations A and B recurs in a draw when its matched cluster also merges A and B; a split
+of a class recurs when the draw splits it over two or more matched clusters. A proposal
+is persistent at `--min-draws` (4) occurrences, the reference draw included. Component
+floors are those of `revision_curve.py`.
+
+```bash
+uv run python run/analysis/revision_persistence.py \
+  --labels <workdir>/draw0/revision_grid_labels.parquet \
+  --labels <workdir>/draw1/revision_grid_labels.parquet \
+  --report-dir <workdir>/revision-persistence
+```
+
+Writes `persistence_proposals.csv` (one row per size and proposal) and
+`persistence_summary.json` (per size: cluster counts, identity stability, proposal counts).
 
 ### `weak_label_check.py`
 

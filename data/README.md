@@ -43,6 +43,7 @@ flowchart TD
         EPI["curated/epistemic.csv<br/>verbs that also mean 'find out'"]
         IDIOM["curated/idiom_prep.csv<br/>preposition that makes the verb an idiom"]
         READAS["curated/read_as.csv<br/>weak label recorded under another"]
+        POLREV["curated/polarity.review.csv<br/>raise / lower families + opposite pairs, accept / reject"]
     end
 
     SYN <-.->|"kept in lockstep"| INV
@@ -65,6 +66,11 @@ flowchart TD
     PAIRS -->|"--kb-csv-path<br/>(entity ids, read only)"| DPAR
     RO_SCRATCH -->|"--ro-csv-path"| DPAR
     DPAR --> PARENTS[["derived/properties.synthesis.2.parents.csv<br/>GENERATED — scoring only"]]
+
+    DPOL(["derive_polarity_pairs.py"])
+    POLREV --> DPOL
+    PAIRS -->|"--kb-csv-path<br/>(ids and labels checked)"| DPOL
+    DPOL --> POLPAIRS[["derived/polarity_pairs.csv<br/>GENERATED — scoring only"]]
 
     subgraph USE["consumers"]
         FIT(["pelinker-fit / embed_kb_corpus.py<br/>stage A: weak labels"])
@@ -97,6 +103,8 @@ flowchart TD
 | `curated/equivalences.csv` | **curated**, scoring only | Identities the KB implies but does not declare (`tier=kb_implied`), such as a converse minted for a verb later marked symmetric. Read by the scoring reference (`pelinker/eval/reference.py`) and the review sheet's agreement; never by the derivation or the fit, so it cannot change training labels. |
 | `derived/properties.synthesis.2.pairs.csv` | **generated** (`derive_inverse_pairs.py`) | The KB every consumer reads. Adds `inverse_entity_id`, `inverse_label`, `inverse_source`, `needs_review`, `is_symmetric`, `is_anticausative`, `is_epistemic`, `idiom_prep`, `read_as_entity_id`, `is_canonical`, `canonical_entity_id`. |
 | `derived/properties.synthesis.2.parents.csv` | **generated** (`derive_parents.py`), scoring only | `entity_id,parent_entity_id,in_kb`: one row per pairs-KB entry in KB order (`parent_entity_id` empty when it has none), then one row per RO ancestor outside the KB (`in_kb=False`), so the transitive closure between KB relations stays intact. Parents are direct, `\|`-joined, by KB entity id (not mapped to the canonical member). Kept out of the pairs KB, which stays byte-identical when parents change. Read through `pelinker.kb.parents` (`load_parents`, `in_subsumption`) to corroborate a merge of two relations as subsumption; the derivation, class views and fit never read it. |
+| `curated/polarity.review.csv` | **curated**, scoring only | `kind,entity_id,label,family,opposite_entity_id,opposite_label,suggested,verdict,note`. `family` rows put a relation in the `raise` or `lower` family (its effect on the level or activity of its object); `pair` rows name two relations opposite outside those families. `verdict` is `accept` or `reject`; `suggested` is a drafted proposal, not a verdict. |
+| `derived/polarity_pairs.csv` | **generated** (`derive_polarity_pairs.py`), scoring only | `label,opposite_label,entity_id,opposite_entity_id,source`: every accepted `raise` × `lower` combination plus every accepted explicit pair, one row per unordered pair. The derivation refuses a row without a verdict and an id or label that disagrees with the pairs KB. Read by the polarity checks of the revision curve and the revision controls; never by the fit. |
 | `derived/properties.synthesis.2.pairs.pending_review.csv` | generated | Pairs still awaiting a verdict. Deleted automatically once none are left. |
 | `derived/properties.synthesis.{0,1}.csv`, `*.diverse.csv`, `selected_verbial_props_0.csv` | legacy / derived variants | Older vocabulary versions and entity subsets. Not read by the gold pipeline. |
 | `ground_truth/`, `test/` | fixtures | Test and sample data. |

@@ -267,6 +267,15 @@ class DistillationGateConfig:
     """Cap on |student - teacher| / teacher emit rate at :attr:`emit_rate_threshold`."""
     emit_rate_threshold: float = 0.3
     """Reference ``thr_score`` for the emit-rate comparison."""
+    min_noise_recall: float | None = None
+    """Floor on the share of teacher-noise holdout rows the head calls noise; ``None``
+    reports it without gating."""
+    min_noise_precision: float | None = None
+    """Floor on the share of head-noise holdout rows the teacher calls noise; ``None``
+    reports it without gating."""
+    min_score_corr_vs_teacher: float | None = None
+    """Floor on the correlation of the head's score with teacher membership; ``None``
+    reports it without gating."""
     on_failure: Literal["warn", "raise"] = "warn"
     """``warn`` keeps the fitted model (and records the failure); ``raise`` aborts.
 
@@ -281,6 +290,13 @@ class DistillationGateConfig:
             raise ValueError("max_emit_rate_rel_delta must be >= 0")
         if not 0.0 <= self.emit_rate_threshold <= 1.0:
             raise ValueError("emit_rate_threshold must be in [0, 1]")
+        for name, bar, low in (
+            ("min_noise_recall", self.min_noise_recall, 0.0),
+            ("min_noise_precision", self.min_noise_precision, 0.0),
+            ("min_score_corr_vs_teacher", self.min_score_corr_vs_teacher, -1.0),
+        ):
+            if bar is not None and not low <= bar <= 1.0:
+                raise ValueError(f"{name} must be in [{low:g}, 1] or None")
         if self.on_failure not in ("warn", "raise"):
             raise ValueError(
                 f"on_failure must be 'warn' or 'raise', got {self.on_failure!r}"
@@ -361,7 +377,8 @@ class LinkerFitConfig:
     what predict runs. The manifold is :attr:`TransformConfig.manifold_kind` (standard UMAP
     by default; ``parametric`` is accepted with ``compact`` only)."""
     entity_head_hidden_layers: tuple[int, ...] = (256, 128, 128)
-    """Hidden layer sizes for the compact MLP entity head (ignored in ``legacy`` mode)."""
+    """Hidden layer sizes of the compact head's classifier and membership regressor
+    (ignored in ``legacy`` mode)."""
     entity_head_holdout_fraction: float = 0.15
     """Rows withheld from entity-head training to measure distillation fidelity.
 

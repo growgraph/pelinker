@@ -177,6 +177,10 @@ class FitCliConfig:
     distillation_min_entity_agreement: float = 0.95
     distillation_max_emit_rate_rel_delta: float = 0.10
     distillation_emit_rate_threshold: float = 0.3
+    distillation_min_noise_recall: float | None = None
+    distillation_min_noise_precision: float | None = None
+    distillation_min_score_corr: float | None = None
+    """Floors on the head's abstention and score fidelity; unset reports them ungated."""
     distillation_on_failure: str = "warn"
     """``warn`` keeps the fitted model and records the failure; ``raise`` aborts the fit."""
     parametric_umap_n_training_epochs: int = 10
@@ -786,6 +790,9 @@ def _build_linker_fit_config(cfg: FitCliConfig) -> LinkerFitConfig:
             min_entity_agreement=cfg.distillation_min_entity_agreement,
             max_emit_rate_rel_delta=cfg.distillation_max_emit_rate_rel_delta,
             emit_rate_threshold=cfg.distillation_emit_rate_threshold,
+            min_noise_recall=cfg.distillation_min_noise_recall,
+            min_noise_precision=cfg.distillation_min_noise_precision,
+            min_score_corr_vs_teacher=cfg.distillation_min_score_corr,
             on_failure=cfg.distillation_on_failure,  # type: ignore[arg-type]
         ),
         scale_curve=scale_curve,

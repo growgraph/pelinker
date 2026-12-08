@@ -50,11 +50,11 @@ import click
 import pandas as pd
 from sklearn.metrics import cohen_kappa_score
 from pelinker.core.paths import ExpandedPath
+from pelinker.eval.adjudication import context_window
 from pelinker.eval.reference import fold_map, folded_symmetric_ids, load_equivalences
 
 logger = logging.getLogger(__name__)
 
-_CONTEXT_CHARS = 60
 _VERDICTS = {"accept", "reject", "fix"}
 _ARGUMENT_KEYS = ("subject_span", "object_span", "subject_text", "object_text")
 
@@ -62,16 +62,6 @@ _ARGUMENT_KEYS = ("subject_span", "object_span", "subject_text", "object_text")
 def load_gold(path: str | Path) -> list[dict]:
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     return data if isinstance(data, list) else [data]
-
-
-def _context(text: str, a: int, b: int) -> str:
-    lo = max(0, a - _CONTEXT_CHARS)
-    hi = min(len(text), b + _CONTEXT_CHARS)
-    return (
-        (text[lo:a] + "【" + text[a:b] + "】" + text[b:hi])
-        .replace("\t", " ")
-        .replace("\n", " ")
-    )
 
 
 def _spans_overlap(a1: int, b1: int, a2: int, b2: int) -> bool:
@@ -254,7 +244,7 @@ def export_cmd(
             "itext": hit.get("itext"),
             "a": hit["a"],
             "b": hit["b"],
-            "context": _context(text, hit["a"], hit["b"]),
+            "context": context_window(text, hit["a"], hit["b"]),
             "surface": hit.get("surface", text[hit["a"] : hit["b"]]),
             "entity_id": hit["entity_id"],
             "label": label_of.get(str(hit["entity_id"]), ""),

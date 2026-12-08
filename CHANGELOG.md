@@ -9,6 +9,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `pelinker/eval/composition.py`: the dominant map of a catalog read in canonical space
+  from the complete `entity_membership` (`dominant_components`, `dominant_margin`,
+  `canonical_projection`), and the gold-composed catalog (`gold_assignments`, `rho_gold`).
+- `run_baselines.py` regimes `r1` (partition: abstain-as-singleton and covered-only
+  columns, `p_incl` weights via `--sample-manifest`), `r2` (linking: strict and T̂-space
+  accuracy, direction, dominant-margin strata, `--margin-cut`) and `e2e`, over several
+  `--reference`s and slices `all` / `modelled` / `min<N>`; one JSON + CSV per regime.
+- Tier-2 reference readers `load_adjudicated_merges` and `load_senses`
+  (`itext,a,b,entity_id,sense,note`), passed as `--adjudication` / `--senses`.
+- `persistent_proposals` and `sample_exemplars` in `pelinker.clustering.revision`: how many
+  stability draws each merge and split recurs in (matched clusters), and score-stratified
+  exemplar mentions per entity and cluster; `reference_matchings` in `stability`.
+- `run/eval/revision_sheet.py`: source-blind adjudication of merge pairs and split
+  candidates with typed verdicts, a two-stage split flow (glosses, then senses of the gold
+  mentions), a blank κ copy for a second adjudicator, and import to tier-2 equivalences
+  and a sense file (`load_adjudicated_merges`, `load_senses` in `pelinker.eval.reference`).
+- `run/analysis/revision_persistence.py`: merge and split proposals that recur in at
+  least `--min-draws` bootstrap draws, at each `min_cluster_size` of per-draw revision curves.
+- `run/analysis/revision_controls.py`: polarity violations and KB-implied (tier-1) merges
+  for a `kb_out.json` and, optionally, every size of a revision-curve grid.
+- LLM provider `openai-compatible` in `pelinker.eval.llm`: any OpenAI Chat Completions
+  host, at `base_url` or `OPENAI_COMPATIBLE_BASE_URL`, key `OPENAI_COMPATIBLE_API_KEY`;
+  the base URL is part of its cache key. Other providers' cache keys are unchanged.
+- `pelinker.eval.llm_linker.KbLlmLinker` and `run/eval/link_llm.py`: an LLM picks a
+  canonical KB id and a direction for every gold span of a document in one request, or
+  abstains; invalid answers abstain by cause. `--dry-run` sizes the run without a call.
+- `run/eval/run_baselines.py --systems llm_linker` (with `--llm-base-url`): the LLM linker
+  scored in R1 and R2, direction included.
+- `data/curated/polarity.review.csv` and `run/preprocessing/derive_polarity_pairs.py`:
+  opposite-polarity relation pairs (raise × lower families plus explicit pairs) for the
+  polarity checks, derived only from reviewed rows into `data/derived/polarity_pairs.csv`.
 - `--grid-jobs N` on `pelinker-model-selection`, `pelinker-dim-selection`,
   `pelinker-scale-curve` and `run/analysis/revision_curve.py` (`grid_n_jobs` in
   `ClusteringOptimizationConfig`): runs the `min_cluster_size` grid's HDBSCAN fits in `N`
@@ -257,12 +288,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `run_baselines.py`: `--regimes` takes `r1,r2,e2e` and replaces the linking-only regime
+  with R2; the linker system decides on each gold span with `link_spans`, and R2 / E2E
+  project its clusters through the canonical-space dominant map. `baseline_results.*` is
+  replaced by `r1.*`, `r2.*`, `e2e.*`.
 - TensorFlow and `tf-keras` moved from the core dependencies to the `parametric` extra
   (`pelinker[parametric]`). `manifold_kind="parametric"`, or loading an artifact with a
   ParametricUMAP, without it raises `ParametricUMAPUnavailableError` naming the extra.
 - `predict_mode=compact` runs on standard UMAP (`transform` on new points) plus the MLP
   entity head; ParametricUMAP is opt-in with `manifold_kind=parametric` (new `pelinker-fit`
   override). Saved ParametricUMAP models still load (with the `parametric` extra).
+- The compact entity head trains with HDBSCAN noise as a class, so compact predict abstains
+  (cluster `-1`, omitted) where HDBSCAN would; its `score` is a regressor of HDBSCAN
+  membership, so `thr_score` means the same in both predict modes. Head fitters take the
+  teacher membership as an argument.
+- `LINKER_FORMAT_VERSION` is 2. A compact artifact of an older format is refused with
+  `UnsupportedLinkerFormatError` (re-fit it); legacy-mode artifacts load as before.
+- `distillation_fidelity` adds `noise_recall`, `noise_precision` and `n_student_noise`;
+  `score_corr_vs_teacher` now compares the membership score. Optional floors
+  (`distillation_min_noise_recall`, `distillation_min_noise_precision`,
+  `distillation_min_score_corr`) gate them; unset, they are reported only.
+- `run/analysis/compact_predict_study.py` gates arm D (the compact default), measures every
+  arm's emit rate at one `--emit-threshold`, and reports noise and score checks.
 - `correlated with` (RO.0002610) is marked symmetric in `data/curated/symmetric.csv`,
   as its children `positively` / `negatively correlated with` are; the pairs KB is
   re-derived. A mention of it now reads `symmetric` under every class view.

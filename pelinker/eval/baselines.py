@@ -35,12 +35,12 @@ import pathlib
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 import numpy as np
 import pandas as pd
 
-from pelinker.eval.harness import GoldDoc
+from pelinker.eval.harness import GoldDoc, LinkAnswer
 from pelinker.eval.kb_prompt import render_kb_catalog
 from pelinker.eval.llm import DEFAULT_PROVIDER, complete
 
@@ -445,6 +445,7 @@ class EmbeddingClusterBaseline:
         self._centroids: np.ndarray | None = None
         self._grouping: MentionGrouping | None = None
         self._dominant: dict[int, str] = {}
+        self._relation_ids: list[str] = []
 
     @property
     def system(self) -> str:
@@ -480,7 +481,8 @@ class EmbeddingClusterBaseline:
             # Rows the tree saw keep the tree's label, not their nearest centroid's.
             groups[fit_idx] = fit_labels
         self._grouping = MentionGrouping(system=self.system, mention_groups=groups)
-        self._dominant = dominant_relations(groups, [str(r) for r in relation_ids])
+        self._relation_ids = [str(r) for r in relation_ids]
+        self._dominant = dominant_relations(groups, self._relation_ids)
         return self
 
     @property
@@ -506,6 +508,31 @@ class EmbeddingClusterBaseline:
     def bridge(self) -> dict[str, str]:
         """Group id → dominant weak-label relation id among its training mentions."""
         return {group_id(self.system, g): rel for g, rel in self._dominant.items()}
+
+    def membership(self) -> dict[str, list[dict[str, Any]]]:
+        """Weak-label composition of the groups, in a KB-out catalog's
+        ``entity_membership`` shape: relation id → one row per group it has mentions in.
+        """
+        groups = self.grouping.mention_groups
+        cells: dict[tuple[str, int], int] = {}
+        for g, rel in zip(groups, self._relation_ids):
+            cells[(rel, int(g))] = cells.get((rel, int(g)), 0) + 1
+        group_total: dict[int, int] = {}
+        rel_total: dict[str, int] = {}
+        for (rel, g), n in cells.items():
+            group_total[g] = group_total.get(g, 0) + n
+            rel_total[rel] = rel_total.get(rel, 0) + n
+        out: dict[str, list[dict[str, Any]]] = {}
+        for (rel, g), n in sorted(cells.items()):
+            out.setdefault(rel, []).append(
+                {
+                    "cluster_id": g,
+                    "entity_id": group_id(self.system, g),
+                    "within_cluster_fraction": n / group_total[g],
+                    "capture_fraction": n / rel_total[rel],
+                }
+            )
+        return out
 
 
 class KbLabelMerge:
@@ -599,6 +626,24 @@ class KbLabelMerge:
         return link
 
 
+_T = TypeVar("_T")
+
+
+def _precompute(
+    docs: Sequence[GoldDoc],
+    per_doc: Callable[[str, Sequence[tuple[int, int]]], Sequence[_T]],
+) -> Callable[[str, int, int], _T]:
+    table: dict[tuple[str, int, int], _T] = {}
+    for doc in docs:
+        spans = [(s.a, s.b) for s in doc.spans]
+        outs = per_doc(doc.text, spans)
+        if len(outs) != len(spans):
+            raise ValueError(f"got {len(outs)} answers for {len(spans)} spans")
+        for (a, b), out in zip(spans, outs):
+            table[(doc.text, a, b)] = out
+    return _lookup(table)
+
+
 def precomputed_link_fn(
     docs: Sequence[GoldDoc], label_spans: SpanLabeller
 ) -> Callable[[str, int, int], str | None]:
@@ -607,12 +652,18 @@ def precomputed_link_fn(
     A link function the harness calls per span would otherwise encode a document once
     per span. The lookup refuses a span it was not built for.
     """
-    table: dict[tuple[str, int, int], str | None] = {}
-    for doc in docs:
-        spans = [(s.a, s.b) for s in doc.spans]
-        for (a, b), out in zip(spans, label_spans(doc.text, spans)):
-            table[(doc.text, a, b)] = out
-    return _lookup(table)
+    return _precompute(docs, label_spans)
+
+
+SpanAnswerer = Callable[[str, Sequence[tuple[int, int]]], list[LinkAnswer]]
+"""(text, spans) → one R2 answer per span."""
+
+
+def precomputed_answer_fn(
+    docs: Sequence[GoldDoc], answer_spans: SpanAnswerer
+) -> Callable[[str, int, int], LinkAnswer]:
+    """:func:`precomputed_link_fn` for R2 answers (a KB id with a direction)."""
+    return _precompute(docs, answer_spans)
 
 
 def vector_link_fn(
@@ -648,9 +699,9 @@ def vector_link_fn(
 
 
 def _lookup(
-    table: dict[tuple[str, int, int], str | None],
-) -> Callable[[str, int, int], str | None]:
-    def link(text: str, a: int, b: int) -> str | None:
+    table: dict[tuple[str, int, int], _T],
+) -> Callable[[str, int, int], _T]:
+    def link(text: str, a: int, b: int) -> _T:
         try:
             return table[(text, a, b)]
         except KeyError:

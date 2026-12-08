@@ -120,14 +120,21 @@ DEFAULT_CLUSTER_MEMBERSHIP_THRESHOLD = 0.3
 
 _ROW_ID_COL = "_pelinker_row_id"
 
-LINKER_FORMAT_VERSION = 1
+LINKER_FORMAT_VERSION = 2
 """Format of the artifact :meth:`Linker.dump` writes. An artifact without a stamp reads as
 ``0`` and loads through the :data:`_LINKER_LOAD_DEFAULTS` backfill; one newer than this is
-refused. Bump it when a change to the pickled state needs more than a backfilled default."""
+refused. Bump it when a change to the pickled state needs more than a backfilled default.
+
+Version 2: the compact entity head has a noise class and a membership regressor."""
+
+_COMPACT_MIN_FORMAT_VERSION = 2
+"""Oldest format whose compact entity head this code predicts with; an older compact
+head cannot abstain and scores by class probability, so it is refused, not adapted."""
 
 
 class UnsupportedLinkerFormatError(ValueError):
-    """A linker artifact was written in a format newer than this code reads."""
+    """A linker artifact was written in a format this code does not read: newer than
+    :data:`LINKER_FORMAT_VERSION`, or a compact artifact older than format 2."""
 
 
 def _check_linker_format_version(version: int) -> None:
@@ -136,6 +143,18 @@ def _check_linker_format_version(version: int) -> None:
             f"linker artifact format version {version} is newer than the "
             f"{LINKER_FORMAT_VERSION} this pelinker reads; upgrade pelinker"
         )
+
+
+def _check_compact_format_version(linker: Linker, version: int) -> None:
+    if version >= _COMPACT_MIN_FORMAT_VERSION:
+        return
+    if linker.entity_head is None and linker.predict_mode != "compact":
+        return
+    raise UnsupportedLinkerFormatError(
+        f"compact linker artifact format version {version} predates format "
+        f"{_COMPACT_MIN_FORMAT_VERSION}, whose entity head abstains on noise and scores "
+        f"by regressed membership; re-fit the linker with this pelinker"
+    )
 
 
 def _restore_linker(format_version: int) -> Linker:
@@ -390,6 +409,8 @@ def _fit_entity_head_with_fidelity(
 ) -> tuple[EntityHead, DistillationFidelityMetrics | None]:
     """Train the compact head on a held-out split and score it against its teacher.
 
+    ``teacher_scores`` is the membership the head regresses (``0`` on noise rows).
+
     With ``entity_head_holdout_fraction == 0`` this trains on every teacher-labelled row
     (the pre-fidelity behaviour) and returns no metrics. Otherwise the head never sees
     the holdout rows, so the reported agreement is genuinely out of sample.
@@ -411,6 +432,7 @@ def _fit_entity_head_with_fidelity(
             fit_mlp_entity_head(
                 umap_full,
                 teacher_labels,
+                teacher_scores,
                 hidden_layer_sizes=hidden,
                 random_state=fit_cfg.base_seed,
             ),
@@ -435,6 +457,7 @@ def _fit_entity_head_with_fidelity(
     head = fit_mlp_entity_head(
         umap_full,
         teacher_labels,
+        teacher_scores,
         hidden_layer_sizes=hidden,
         random_state=fit_cfg.base_seed,
     )
@@ -515,6 +538,7 @@ def _measure_distillation_fidelity(
         probe = fit_mlp_entity_head(
             umap_full[split.train_idx],
             teacher_labels[split.train_idx],
+            teacher_scores[split.train_idx],
             hidden_layer_sizes=hidden,
             random_state=fit_cfg.base_seed,
         )
@@ -546,12 +570,15 @@ def _measure_distillation_fidelity(
 
     logger.info(
         "Distillation fidelity: entity_agreement=%.4f (exact=%s approx=%s) "
-        "ari_vs_teacher=%s noise_forced=%.3f on %d holdout rows",
+        "ari_vs_teacher=%s noise_recall=%s noise_precision=%s score_corr=%s "
+        "on %d holdout rows",
         metrics.entity_agreement,
         _fmt_opt(metrics.entity_agreement_exact),
         _fmt_opt(metrics.entity_agreement_approx),
         _fmt_opt(metrics.ari_vs_teacher),
-        metrics.noise_forced_fraction,
+        _fmt_opt(metrics.noise_recall),
+        _fmt_opt(metrics.noise_precision),
+        _fmt_opt(metrics.score_corr_vs_teacher),
         metrics.n_holdout,
     )
     return metrics
@@ -587,6 +614,34 @@ def _predict_cluster_labels_on_full_manifold(
         if label is not None:
             cluster_labels[i] = label
     return cluster_labels, cluster_scores
+
+
+def _teacher_membership_on_full_manifold(
+    manifold_full: pd.DataFrame,
+    manifold_fit: pd.DataFrame,
+    fit_probabilities: np.ndarray,
+    cluster_labels: np.ndarray,
+    cluster_scores: np.ndarray,
+    *,
+    row_id_col: str = _ROW_ID_COL,
+) -> np.ndarray:
+    """HDBSCAN membership per full-manifold row, paired with ``cluster_labels``.
+
+    Rows of the clustering subsample carry their exact label, so they take HDBSCAN's own
+    ``probabilities_`` rather than the ``approximate_predict`` score; noise rows are 0.
+    """
+    membership = np.asarray(cluster_scores, dtype=np.float64).copy()
+    fit_ids = manifold_fit[row_id_col].to_numpy(dtype=np.int64, copy=False)
+    fit_id_to_prob = dict(
+        zip(fit_ids.tolist(), np.asarray(fit_probabilities, dtype=np.float64).tolist())
+    )
+    full_ids = manifold_full[row_id_col].to_numpy(dtype=np.int64, copy=False)
+    for i, row_id in enumerate(full_ids.tolist()):
+        prob = fit_id_to_prob.get(int(row_id))
+        if prob is not None:
+            membership[i] = prob
+    membership[np.asarray(cluster_labels, dtype=np.int64) == -1] = 0.0
+    return np.clip(membership, 0.0, 1.0)
 
 
 def _cluster_viz_membership_masks(
@@ -1038,7 +1093,8 @@ class Linker:
 
         Raises:
             UnsupportedLinkerFormatError: the artifact's format version is newer than
-                :data:`LINKER_FORMAT_VERSION`.
+                :data:`LINKER_FORMAT_VERSION`, or it is a compact artifact older than
+                format 2 (re-fit it).
             ParametricUMAPUnavailableError: the artifact holds a ParametricUMAP and
                 TensorFlow (the ``parametric`` extra) is not installed.
         """
@@ -1060,6 +1116,10 @@ class Linker:
         for field, default in _LINKER_LOAD_DEFAULTS.items():
             if field not in pe_model.__dict__:
                 setattr(pe_model, field, default)
+        try:
+            _check_compact_format_version(pe_model, version)
+        except UnsupportedLinkerFormatError as exc:
+            raise UnsupportedLinkerFormatError(f"{path}: {exc}") from None
         sidecar = parametric_umap_sidecar_dir(path)
         if pe_model.transformer is not None and pe_model.transformer.umap is None:
             if sidecar.is_dir():
@@ -1513,12 +1573,19 @@ class Linker:
         )
 
         if fit_cfg.predict_mode == "compact":
+            teacher_membership = _teacher_membership_on_full_manifold(
+                manifold_full,
+                manifold_fit,
+                cl_result.clusterer.probabilities_,
+                cluster_labels,
+                cluster_scores,
+            )
             self.entity_head, self.distillation_fidelity = (
                 _fit_entity_head_with_fidelity(
                     manifold_full=manifold_full,
                     umap_full=full_artifacts.umap_clustering,
                     teacher_labels=cluster_labels,
-                    teacher_scores=cluster_scores,
+                    teacher_scores=teacher_membership,
                     exact_label_mask=clustering_in_sample,
                     fit_cfg=fit_cfg,
                 )
@@ -1952,11 +2019,13 @@ class Linker:
         ``EmbeddingTrainingConfig.nlp_model`` during corpus embedding, else default
         ``en_core_web_lg``).
 
-        Each ``entities`` row includes ``score``: HDBSCAN approximate cluster
-        membership probability from ``approximate_predict`` on UMAP coordinates.
-        The ``threshold`` argument drops rows whose ``score`` is below that minimum
-        (default :data:`DEFAULT_CLUSTER_MEMBERSHIP_THRESHOLD`). Cluster ``-1``
-        (HDBSCAN noise) is always treated as nil and omitted.
+        Each ``entities`` row includes ``score``, the mention's HDBSCAN cluster
+        membership: from ``approximate_predict`` in legacy mode, from the entity head's
+        membership regressor (trained on HDBSCAN's) in compact mode. The ``threshold``
+        argument drops rows whose ``score`` is below that minimum (default
+        :data:`DEFAULT_CLUSTER_MEMBERSHIP_THRESHOLD`). Cluster ``-1`` (HDBSCAN noise in
+        legacy mode, the head's noise class in compact mode) is always treated as nil
+        and omitted.
 
         When ``include_mention_anomaly`` or ``include_debug_mentions`` is true,
         :attr:`LinkerPredictResult.debug_mentions` lists one diagnostic row per extracted
@@ -2191,9 +2260,9 @@ class Linker:
         Mentions classified as negative by the screener are dropped immediately: no
         PCA/UMAP, no cluster assignment, and no anomaly metrics for them.
 
-        Each entity row includes ``score``: MLP ``max(predict_proba)`` in compact mode,
-        or HDBSCAN soft cluster membership from ``approximate_predict`` in legacy mode
-        (same scale as ``threshold``).
+        Each entity row includes ``score``: HDBSCAN cluster membership, from
+        ``approximate_predict`` in legacy mode or the head's membership regressor in
+        compact mode (same scale as ``threshold``). Both modes mark noise ``-1``.
 
         Args:
             embeddings: Tensor of shape (n_mentions, embedding_dim)

@@ -37,7 +37,9 @@ def test_mlp_entity_head_recovers_blob_labels() -> None:
     centers = rng.normal(size=(6, 4))
     y = rng.integers(0, 6, size=400)
     X = centers[y] + rng.normal(scale=0.15, size=(400, 4))
-    head = fit_mlp_entity_head(X, y, hidden_layer_sizes=(64, 32), random_state=0)
+    head = fit_mlp_entity_head(
+        X, y, np.ones(400), hidden_layer_sizes=(64, 32), random_state=0
+    )
     pred, scores = head.predict(X)
     assert pred.shape == (400,)
     assert scores.shape == (400,)
@@ -50,7 +52,9 @@ def test_linear_svc_entity_head_underfit_control() -> None:
     centers = rng.normal(size=(4, 3))
     y = rng.integers(0, 4, size=200)
     X = centers[y] + rng.normal(scale=0.1, size=(200, 3))
-    head = fit_linear_svc_entity_head(X, y, random_state=1)
+    head = fit_linear_svc_entity_head(
+        X, y, np.ones(200), membership_hidden_layer_sizes=(16,), random_state=1
+    )
     pred, scores = head.predict(X)
     assert pred.shape == (200,)
     assert float(np.mean(pred == y)) >= 0.9
@@ -61,7 +65,84 @@ def test_entity_head_rejects_noise_only() -> None:
     X = np.zeros((10, 3), dtype=np.float64)
     y = np.full(10, -1, dtype=np.int64)
     with pytest.raises(ValueError, match="No non-noise"):
-        fit_mlp_entity_head(X, y)
+        fit_mlp_entity_head(X, y, np.zeros(10))
+
+
+def _blobs_with_planted_noise(
+    seed: int, per: int = 80, n_noise: int = 80
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Four tight blobs plus a scatter of noise rows in a region no blob reaches.
+
+    Membership falls off with distance from each blob's centre, as HDBSCAN's does
+    towards a cluster's edge; noise rows have membership 0.
+    """
+    rng = np.random.default_rng(seed)
+    centers = np.array([[0.0, 0.0], [6.0, 0.0], [0.0, 6.0], [6.0, 6.0]])
+    labels = np.repeat(np.arange(len(centers)), per)
+    offsets = rng.normal(scale=0.6, size=(len(labels), 2))
+    X_c = centers[labels] + offsets
+    dist = np.linalg.norm(offsets, axis=1)
+    member = np.clip(1.0 - dist / 2.0, 0.0, 1.0)
+    X_n = rng.uniform(low=[15.0, -3.0], high=[21.0, 9.0], size=(n_noise, 2))
+    X = np.vstack([X_c, X_n])
+    y = np.concatenate([labels, np.full(n_noise, -1)])
+    m = np.concatenate([member, np.zeros(n_noise)])
+    return X, y, m
+
+
+def test_mlp_head_abstains_on_planted_noise_and_agrees_elsewhere() -> None:
+    X_tr, y_tr, m_tr = _blobs_with_planted_noise(seed=0)
+    X_te, y_te, _ = _blobs_with_planted_noise(seed=1)
+    head = fit_mlp_entity_head(
+        X_tr, y_tr, m_tr, hidden_layer_sizes=(32, 16), random_state=0
+    )
+
+    pred, scores = head.predict(X_te)
+
+    assert -1 in head.classes_
+    noise = y_te == -1
+    assert float(np.mean(pred[noise] == -1)) >= 0.9
+    assert float(np.mean(pred[~noise] == y_te[~noise])) >= 0.95
+    # An abstained row scores 0, as HDBSCAN scores noise.
+    assert np.all(scores[pred == -1] == 0.0)
+
+
+def test_linear_svc_head_also_abstains_on_planted_noise() -> None:
+    X_tr, y_tr, m_tr = _blobs_with_planted_noise(seed=0)
+    X_te, y_te, _ = _blobs_with_planted_noise(seed=1)
+    head = fit_linear_svc_entity_head(
+        X_tr, y_tr, m_tr, membership_hidden_layer_sizes=(16,), random_state=0
+    )
+
+    pred, _ = head.predict(X_te)
+
+    assert float(np.mean(pred[y_te == -1] == -1)) >= 0.9
+
+
+def test_head_score_tracks_teacher_membership() -> None:
+    X_tr, y_tr, m_tr = _blobs_with_planted_noise(seed=0, per=200)
+    X_te, y_te, m_te = _blobs_with_planted_noise(seed=1, per=200)
+    head = fit_mlp_entity_head(
+        X_tr, y_tr, m_tr, hidden_layer_sizes=(32, 16), random_state=0
+    )
+
+    _, scores = head.predict(X_te)
+
+    clustered = y_te != -1
+    assert np.corrcoef(scores[clustered], m_te[clustered])[0, 1] >= 0.8
+    assert np.all((scores >= 0.0) & (scores <= 1.0))
+
+
+def test_head_refuses_membership_that_contradicts_the_labels() -> None:
+    X, y, m = _blobs_with_planted_noise(seed=0, per=10, n_noise=5)
+    bad_noise = m.copy()
+    bad_noise[y == -1] = 0.5
+    with pytest.raises(ValueError, match="0 on noise"):
+        fit_mlp_entity_head(X, y, bad_noise)
+    with pytest.raises(ValueError, match=r"in \[0, 1\]"):
+        fit_mlp_entity_head(X, y, m + 2.0)
+    with pytest.raises(ValueError, match="membership length"):
+        fit_mlp_entity_head(X, y, m[:-1])
 
 
 def _compact_fit_parquets(
@@ -251,8 +332,12 @@ def test_mlp_entity_head_recovers_non_linear_xor_like_regions() -> None:
     y[(X[:, 0] < 0) & (X[:, 1] >= 0)] = 1
     X = X + rng.normal(scale=0.05, size=X.shape)
 
-    mlp = fit_mlp_entity_head(X, y, hidden_layer_sizes=(64, 32, 32), random_state=42)
-    lin = fit_linear_svc_entity_head(X, y, random_state=42)
+    mlp = fit_mlp_entity_head(
+        X, y, np.ones(n), hidden_layer_sizes=(64, 32, 32), random_state=42
+    )
+    lin = fit_linear_svc_entity_head(
+        X, y, np.ones(n), membership_hidden_layer_sizes=(8,), random_state=42
+    )
     mlp_acc = float(np.mean(mlp.predict(X)[0] == y))
     lin_acc = float(np.mean(lin.predict(X)[0] == y))
     assert mlp_acc >= 0.90

@@ -4,7 +4,7 @@ Consumes ``sample_cluster_labels.parquet`` — written by
 ``pelinker-dim-selection --persist-labels`` — and reports whether the clusters are the
 same objects from draw to draw, not merely the same *number* of objects. A stable cluster
 count with churning membership is indistinguishable from a stable clustering if only the
-count is reported, which is what the submitted evaluation did.
+count is reported.
 
 Outputs, under ``--report-dir``:
 
