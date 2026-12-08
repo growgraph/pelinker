@@ -207,11 +207,14 @@ Each source proposes pairs of canonical relations: the persistent merges of
 `revision_persistence.py` (one source per `min_cluster_size`), the clustering baselines of
 `run_baselines.py` fitted the same way (pairs of components of one cluster, under
 `--min-within` / `--min-capture` / `--min-mentions`), `kb_label_merge`, labels sharing a
-content lemma, spans the two LLM annotators linked differently, and random pairs. At most
+content lemma, spans the two LLM annotators linked differently, and random pairs. Only
+relations the fit trains on enter the pool: a KB label with at least
+`--min-mentions-per-entity` (20, the fit's rare filter) mentions in `--embeddings`. At most
 `--max-per-source` (25) pairs are drawn per source. The splits are the persistent split
 classes seen at the most sizes, one per relation, shown at the largest; their clusters are
 the reference draw's, so pass that draw's `revision_grid_labels.parquet` as
-`--split-labels`.
+`--split-labels`; its rows are read under the `relation` / `relation_direction` they were
+clustered under.
 
 ```bash
 uv run python run/eval/draw_pool.py \

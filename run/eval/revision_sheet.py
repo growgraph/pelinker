@@ -20,7 +20,8 @@ view); a converse-member id or an id the KB lacks is refused.
   carry it, else uniform (``sampling`` says which);
 - ``splits.tsv`` and ``split_exemplars.tsv`` with ``--splits``: one row per split
   candidate, its clusters shown as sides ``1..n`` with exemplars drawn per cluster from
-  ``--split-labels``, and empty ``verdict`` / ``glosses`` / ``note``;
+  ``--split-labels`` (each row read under the ``relation`` / ``relation_direction`` it
+  was clustered under, as stored), and empty ``verdict`` / ``glosses`` / ``note``;
 - ``kappa/merges.tsv`` and ``kappa/merge_exemplars.tsv``: ``--kappa-n`` pairs, chosen by a
   seeded hash of the pair id, as a separate blank copy for a second adjudicator;
 - ``export.json``: counts, seed, how each side was sampled, relations with no mentions.
@@ -270,6 +271,27 @@ def with_relation_ids(frame: pd.DataFrame, kb: Kb, where: str) -> pd.DataFrame:
     )
 
 
+def split_label_rows(frame: pd.DataFrame, kb: Kb, where: str) -> pd.DataFrame:
+    """Positive rows of a clustering's labels, with the class each was clustered under.
+
+    The labels carry their own ``relation`` / ``relation_direction``: a split is a class
+    of that clustering, so its rows are read as stored, never re-derived from ``entity``.
+    """
+    rows = frame.loc[frame["entity"].astype(str) != NEGATIVE_LABEL].reset_index(
+        drop=True
+    )
+    relation_ids = rows[RELATION_COLUMN].astype(str).map(kb.id_of_label)
+    unknown = sorted(set(rows.loc[relation_ids.isna(), RELATION_COLUMN].astype(str)))
+    if unknown:
+        raise click.ClickException(
+            f"{where}: relations not in the KB: {unknown[:10]}; pass the KB the "
+            "clustering was labelled with"
+        )
+    return rows.assign(
+        **{"pmid": rows["pmid"].astype(str), RELATION_ID_COLUMN: relation_ids}
+    )
+
+
 def exemplar_rows(
     picked: pd.DataFrame,
     texts: Mapping[str, str],
@@ -428,7 +450,10 @@ def main() -> None:
     "--split-labels",
     default=None,
     type=ExpandedPath(exists=True),
-    help="Cluster label per mention of the clustering that proposed the splits.",
+    help=(
+        "Cluster label per mention of the clustering that proposed the splits, with "
+        "the class each was clustered under (relation, relation_direction)."
+    ),
 )
 @click.option("--k", default=10, show_default=True, type=click.IntRange(min=1))
 @click.option("--seed", default=13, show_default=True, type=int)
@@ -512,11 +537,16 @@ def export_cmd(
     split_exemplars: list[dict[str, object]] = []
     if candidates:
         assert split_labels is not None
-        labels = with_relation_ids(
+        labels = split_label_rows(
             read_table(
                 split_labels,
-                (*_MENTION_COLUMNS, "cluster"),
-                ("direction", "min_cluster_size", stratify_by),
+                (
+                    *_MENTION_COLUMNS,
+                    RELATION_COLUMN,
+                    RELATION_DIRECTION_COLUMN,
+                    "cluster",
+                ),
+                ("min_cluster_size", stratify_by),
             ),
             kb,
             split_labels,

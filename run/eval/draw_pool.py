@@ -29,6 +29,11 @@ Sources (tags):
   one annotator marked forms no pair.
 - ``random`` — ``--n-random`` pairs of the KB's canonical relations, a control.
 
+**Scope.** The pool holds only relations the linker is fitted on: a KB label with at least
+``--min-mentions-per-entity`` mentions in ``--embeddings`` (the fit's rare filter), folded
+to canonical space. Every source's pairs are cut to that scope before the draw, and
+``random`` draws from it, so each side of a pair has mentions to show.
+
 At most ``--max-per-source`` pairs are drawn from each source by a seeded hash; halves
 (``dev`` / ``report``) are assigned per pair by the seed alone.
 
@@ -52,8 +57,8 @@ Outputs, under ``--report-dir`` (refused when it exists and is not empty):
 - ``splits.csv`` — ``relation`` (canonical id), ``cluster_ids`` (``;``-joined),
   ``direction`` (empty for a symmetric relation), ``min_cluster_size``: the ``--splits``
   of ``revision_sheet.py export``;
-- ``pool_sources.json`` — per source, pairs proposed, drawn (after the cap) and in the
-  pool; the pool size; the chosen split classes; the options. Names sources, so it is
+- ``pool_sources.json`` — per source, pairs proposed (in scope), drawn (after the cap)
+  and in the pool; the pool size; the relations in scope; the chosen split classes; the options. Names sources, so it is
   key-side.
 
 Usage:
@@ -79,9 +84,11 @@ from typing import Any
 
 import click
 import pandas as pd
+import pyarrow.parquet as pq
 
-from pelinker.core.onto import SimplifiedToken
+from pelinker.core.onto import NEGATIVE_LABEL, SimplifiedToken
 from pelinker.core.paths import ExpandedPath
+from pelinker.data.frames import drop_entities_with_few_mentions
 from pelinker.eval.baselines import KbLabelMerge, MentionGrouping
 from pelinker.eval.kb import canonical_id_map, canonical_kb
 from pelinker.kb.classes import (
@@ -148,6 +155,41 @@ def resolve_label(label: str, ids_by_label: Mapping[str, str], where: str) -> st
             f"{where}: {label!r} is not the label of a canonical KB relation; pass the "
             "pairs KB the persistence run's mentions were labelled with"
         ) from None
+
+
+def fitted_relations(
+    entities: pd.Series,
+    kb: pd.DataFrame,
+    canonical: Mapping[str, str],
+    *,
+    min_mentions: int,
+) -> frozenset[str]:
+    """Canonical ids of the relations a fit with this rare filter trains on.
+
+    A KB label is kept when it has at least ``min_mentions`` rows in ``entities`` (the
+    fit's rule, per label), then folded onto its canonical relation.
+    """
+    frame = pd.DataFrame({"entity": entities.astype(str)})
+    frame = frame.loc[frame["entity"] != NEGATIVE_LABEL]
+    kept = drop_entities_with_few_mentions(frame, min_mentions)["entity"].unique()
+    id_of_label = dict(zip(kb["label"].astype(str), kb["entity_id"].astype(str)))
+    unknown = sorted(set(kept) - set(id_of_label))
+    if unknown:
+        raise ValueError(
+            f"mention labels not in the KB: {unknown[:10]}; pass the KB the mentions "
+            "were embedded with"
+        )
+    return frozenset(canonical[id_of_label[label]] for label in kept)
+
+
+def in_scope(
+    sources: Mapping[str, set[Pair]], relations: frozenset[str]
+) -> dict[str, set[Pair]]:
+    """Each source's pairs whose two relations are both in ``relations``."""
+    return {
+        tag: {p for p in pairs if p[0] in relations and p[1] in relations}
+        for tag, pairs in sources.items()
+    }
 
 
 def fold_pairs(
@@ -456,9 +498,13 @@ def _refuse_existing(path: Path) -> None:
 @click.option("--min-mentions", default=5, show_default=True, type=int)
 @click.option(
     "--min-mentions-per-entity",
-    default=None,
-    type=int,
-    help="Drop relations with fewer training mentions (unset: keep all).",
+    default=20,
+    show_default=True,
+    type=click.IntRange(min=1),
+    help=(
+        "The fit's rare filter: relations whose KB labels all have fewer mentions in "
+        "--embeddings are out of the pool and out of the baselines' training."
+    ),
 )
 @click.option("--max-train-rows", default=100_000, show_default=True, type=int)
 @click.option(
@@ -493,7 +539,7 @@ def main(
     min_within: float,
     min_capture: float,
     min_mentions: int,
-    min_mentions_per_entity: int | None,
+    min_mentions_per_entity: int,
     max_train_rows: int,
     agglomerative_max_rows: int,
     kb_merge_min_similarity: float,
@@ -516,6 +562,12 @@ def main(
         )
         canonical = canonical_id_map(kb, kb_csv_path=kb_csv_path)
         ids_by_label = canonical_ids_by_label(kb)
+        scope = fitted_relations(
+            pq.read_table(embeddings[0], columns=["entity"])["entity"].to_pandas(),
+            kb,
+            canonical,
+            min_mentions=min_mentions_per_entity,
+        )
         table = read_persistence(persistence)
         sources = pelinker_sources(table, ids_by_label)
         splits = choose_splits(table, ids_by_label, n_splits=n_splits, seed=seed)
@@ -543,7 +595,8 @@ def main(
         sources[ANNOTATOR_TAG] = annotator_confusion_pairs(
             load_gold(gold_a), load_gold(gold_b), canonical
         )
-        sources[RANDOM_TAG] = random_pairs(ids_by_label.values(), n_random, seed=seed)
+        sources = in_scope(sources, scope)
+        sources[RANDOM_TAG] = random_pairs(scope, n_random, seed=seed)
         pool = build_pool(sources, seed=seed, max_per_source=max_per_source)
     except ValueError as err:
         raise click.ClickException(str(err)) from err
@@ -563,6 +616,8 @@ def main(
         "gold_b": str(gold_b),
         "seed": seed,
         "max_per_source": max_per_source,
+        "min_mentions_per_entity": min_mentions_per_entity,
+        "relations_in_scope": sorted(scope),
         "thresholds": {
             "min_within": min_within,
             "min_capture": min_capture,

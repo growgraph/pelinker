@@ -376,10 +376,32 @@ def _gold(tmp_path: Path) -> tuple[Path, Path]:
     return a, b
 
 
-def _invoke(kb_path: Path, persistence_path: Path, tmp_path: Path, out: Path, *extra):
+MENTION_COUNTS = {
+    "regulates": 25,
+    "binds": 25,
+    "positively regulates": 25,
+    "induces": 25,
+    "interacts with": 25,
+    "__NEGATIVE__": 3,
+}
+
+
+def _mentions(path: Path, counts: dict[str, int]) -> Path:
+    labels = [label for label, n in counts.items() for _ in range(n)]
+    pd.DataFrame({"entity": labels}).to_parquet(path, index=False)
+    return path
+
+
+def _invoke(
+    kb_path: Path,
+    persistence_path: Path,
+    tmp_path: Path,
+    out: Path,
+    *extra,
+    counts: dict[str, int] = MENTION_COUNTS,
+):
     gold_a, gold_b = _gold(tmp_path)
-    embeddings = tmp_path / "mentions.parquet"
-    embeddings.write_bytes(b"")
+    embeddings = _mentions(tmp_path / "mentions.parquet", counts)
     return CliRunner().invoke(
         dp.main,
         [
@@ -465,6 +487,39 @@ def test_cli_caps_every_source(
     sources = json.loads((out / "pool_sources.json").read_text())["sources"]
     assert (sources["random"]["proposed"], sources["random"]["drawn"]) == (10, 2)
     assert all(counts["drawn"] <= 2 for counts in sources.values())
+
+
+def test_cli_keeps_the_pool_to_relations_the_fit_trains_on(
+    stubbed, kb_path: Path, persistence_path: Path, tmp_path: Path
+) -> None:
+    out = tmp_path / "pool"
+    counts = {**MENTION_COUNTS, "interacts with": 19}
+
+    result = _invoke(kb_path, persistence_path, tmp_path, out, counts=counts)
+
+    assert result.exit_code == 0, result.output
+    report = json.loads((out / "pool_sources.json").read_text())
+    assert report["relations_in_scope"] == ["R.1", "R.2", "R.3", "R.4"]
+    assert report["sources"]["annotator_confusion"]["proposed"] == 0  # R.2 + R.5
+    assert report["sources"]["random"]["proposed"] == 6  # every pair of four
+    key = pd.read_csv(out / "pool.key.csv")
+    assert "R.5" not in set(key["relation_a"]) | set(key["relation_b"])
+
+
+def test_a_converse_label_counts_for_its_canonical_relation(kb: pd.DataFrame) -> None:
+    entities = pd.Series(["regulated by"] * 20 + ["binds"] * 19 + ["__NEGATIVE__"] * 30)
+    canonical = dict(zip(kb["entity_id"], kb["canonical_entity_id"]))
+
+    scope = dp.fitted_relations(entities, kb, canonical, min_mentions=20)
+
+    assert scope == frozenset({"R.1"})
+
+
+def test_a_mention_label_outside_the_kb_is_refused(kb: pd.DataFrame) -> None:
+    canonical = dict(zip(kb["entity_id"], kb["canonical_entity_id"]))
+
+    with pytest.raises(ValueError, match="not in the KB"):
+        dp.fitted_relations(pd.Series(["unknown"] * 20), kb, canonical, min_mentions=1)
 
 
 def test_cli_refuses_a_non_empty_report_dir(

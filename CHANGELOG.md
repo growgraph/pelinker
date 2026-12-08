@@ -10,7 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `run/eval/draw_pool.py`: the candidate pair pool (persistent PELinker merges, clustering
-  baselines, KB label merge, shared lemma, annotator confusion, random) and the split
+  baselines, KB label merge, shared lemma, annotator confusion, random), limited to the
+  relations the fit trains on (`--min-mentions-per-entity`, default 20), and the split
   candidates, written for `revision_sheet.py export`.
 - `pelinker/eval/composition.py`: the dominant map of a catalog read in canonical space
   from the complete `entity_membership` (`dominant_components`, `dominant_margin`,
@@ -28,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   candidates with typed verdicts, a two-stage split flow (glosses, then senses of the gold
   mentions), a blank κ copy for a second adjudicator, and import to tier-2 equivalences
   and a sense file (`load_adjudicated_merges`, `load_senses` in `pelinker.eval.reference`).
+  `--split-labels` rows are read under the `relation` / `relation_direction` they carry.
 - `run/analysis/revision_persistence.py`: merge and split proposals that recur in at
   least `--min-draws` bootstrap draws, at each `min_cluster_size` of per-draw revision curves.
 - `run/analysis/revision_controls.py`: polarity violations and KB-implied (tier-1) merges

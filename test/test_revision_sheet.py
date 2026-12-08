@@ -94,7 +94,15 @@ def inputs(tmp_path: Path) -> dict[str, Path]:
             texts.append(text)
             if entity_id == "R7":
                 for mcs, cluster in ((5, 1 + i % 2), (10, 9)):
-                    grid.append({**row, "cluster": cluster, "min_cluster_size": mcs})
+                    grid.append(
+                        {
+                            **row,
+                            "relation": label,
+                            "relation_direction": "forward",
+                            "cluster": cluster,
+                            "min_cluster_size": mcs,
+                        }
+                    )
             n += 1
     pd.DataFrame(mentions).to_parquet(tmp_path / "mentions.parquet", index=False)
     pd.DataFrame(grid).to_parquet(tmp_path / "grid.parquet", index=False)
@@ -213,6 +221,53 @@ def test_split_sides_come_from_the_split_size_only(inputs: dict[str, Path]) -> N
     exemplars = _read(out / "split_exemplars.tsv")
     assert sorted(exemplars["side"].unique()) == ["1", "2"]
     assert len(exemplars) == 8
+
+
+def test_split_rows_keep_the_class_they_were_clustered_under(
+    inputs: dict[str, Path],
+) -> None:
+    # The labels carry the class (relation, relation_direction) but not the matcher's
+    # direction; an inverse split is read as stored, not re-derived as forward.
+    grid = pd.read_parquet(inputs["grid"])
+    grid["relation_direction"] = "inverse"
+    grid.to_parquet(inputs["grid"], index=False)
+    pd.DataFrame(
+        [
+            {
+                "relation": "R7",
+                "cluster_ids": "1;2",
+                "direction": "inverse",
+                "min_cluster_size": 5,
+            }
+        ]
+    ).to_csv(inputs["splits"], index=False)
+
+    out = _export(inputs)
+
+    exemplars = _read(out / "split_exemplars.tsv")
+    assert len(exemplars) == 8
+    assert set(exemplars["direction"]) == {"inverse"}
+
+
+def test_split_labels_without_their_class_are_refused(
+    inputs: dict[str, Path],
+) -> None:
+    grid = pd.read_parquet(inputs["grid"]).drop(columns=["relation_direction"])
+    grid.to_parquet(inputs["grid"], index=False)
+
+    output = _invoke_fails(
+        "export",
+        "--pool-sheet", inputs["sheet"],
+        "--mentions", inputs["mentions"],
+        "--texts", inputs["texts"],
+        "--splits", inputs["splits"],
+        "--split-labels", inputs["grid"],
+        "--kb-csv-path", inputs["kb"],
+        "--out-dir", inputs["root"] / "sheet",
+        "--kappa-n", 3,
+    )  # fmt: skip
+
+    assert "relation_direction" in output
 
 
 def test_kappa_subset_is_a_blank_copy_of_some_pairs(inputs: dict[str, Path]) -> None:
