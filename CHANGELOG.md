@@ -35,8 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pelinker.eval.llm_linker.KbLlmLinker` and `run/eval/link_llm.py`: an LLM picks a
   canonical KB id and a direction for every gold span of a document in one request, or
   abstains; invalid answers abstain by cause. `--dry-run` sizes the run without a call.
-- `run/eval/run_baselines.py --systems llm_linker` (with `--llm-base-url`): the LLM linker
-  scored in R1 and R2, direction included.
+- `run/eval/run_baselines.py --systems llm` is now the document-level LLM linker (with
+  `--llm-base-url`), scored in R1 and R2 with direction; the per-span `LlmLinkerBaseline`
+  is removed.
 - `data/curated/polarity.review.csv` and `run/preprocessing/derive_polarity_pairs.py`:
   opposite-polarity relation pairs (raise × lower families plus explicit pairs) for the
   polarity checks, derived only from reviewed rows into `data/derived/polarity_pairs.csv`.

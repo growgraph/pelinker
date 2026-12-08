@@ -1,6 +1,6 @@
 """Reference baselines for the gold evaluation.
 
-All three baselines share one span proposer (:class:`LexicalSpanProposer`, lemma-window
+Both text baselines share one span proposer (:class:`LexicalSpanProposer`, lemma-window
 matching against KB labels — the same idea the linker's stage (A) uses), and differ only
 in how a span gets its id:
 
@@ -8,10 +8,6 @@ in how a span gets its id:
   lemma sequence the span matches.
 - :class:`EncoderKnnBaseline` — embed the span's context window and the KB's
   ``label: description`` strings with a sentence encoder; cosine top-1.
-- :class:`LlmLinkerBaseline` — ask an LLM to pick an id from the full KB for the marked
-  mention; disk-cached, so re-scoring is free. Configure a different model (ideally a
-  different family) from the one that pre-annotated the gold, or the comparison is
-  circular. Provider seam and credentials: :mod:`pelinker.eval.llm`.
 
 The embedding-space baselines reuse the mention vectors and weak labels PELinker is fitted
 on, and the KB-only baseline uses the KB alone:
@@ -25,14 +21,12 @@ on, and the KB-only baseline uses the KB alone:
 
 Each yields a :class:`MentionGrouping` and reaches the harness as a link function.
 
-Heavy imports (spaCy models, sentence-transformers, the LLM SDK, UMAP) happen at
+Heavy imports (spaCy models, sentence-transformers, UMAP) happen at
 construction or call time, never at module import.
 """
 
 from __future__ import annotations
 
-import pathlib
-import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
@@ -41,14 +35,11 @@ import numpy as np
 import pandas as pd
 
 from pelinker.eval.harness import GoldDoc, LinkAnswer
-from pelinker.eval.kb_prompt import render_kb_catalog
-from pelinker.eval.llm import DEFAULT_PROVIDER, complete
 
 if TYPE_CHECKING:
     from pelinker.clustering.transform import EmbeddingTransformer
 
 _MAX_WINDOW = 4
-_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.MULTILINE)
 
 
 def _label_records(kb: pd.DataFrame) -> list[tuple[str, str, str]]:
@@ -205,58 +196,6 @@ class EncoderKnnBaseline:
         if self._min_similarity is not None and sims[best] < self._min_similarity:
             return None
         return self._entity_ids[best]
-
-
-class LlmLinkerBaseline:
-    """LLM constrained choice over the KB for a marked mention; disk-cached."""
-
-    _SYSTEM_TEMPLATE = (
-        "You link predicate mentions in biomedical text to a fixed list of relations.\n\n"
-        "Relations (numbered; label in quotes):\n\n"
-        "{kb_table}\n\n"
-        "The user message contains a passage with ONE mention marked between 【 and 】. "
-        "Reply with the single best-matching relation label, copied exactly and without "
-        "quotes, or NONE if no relation fits. Reply with only that label."
-    )
-
-    def __init__(
-        self,
-        kb: pd.DataFrame,
-        *,
-        model: str,
-        cache_dir: pathlib.Path | str,
-        provider: str = DEFAULT_PROVIDER,
-        context_chars: int = 240,
-    ) -> None:
-        records = _label_records(kb)
-        # Labels, not ids, and rendered through the same cleaner the annotator uses: a
-        # baseline handicapped by a messier prompt than the system it is compared with
-        # is not a baseline, it is a strawman.
-        self._label_index = {label.strip().casefold(): eid for eid, label, _ in records}
-        self._system = self._SYSTEM_TEMPLATE.replace(
-            "{kb_table}", render_kb_catalog(kb)
-        )
-        self._model_name = model
-        self._provider = provider
-        self._cache_dir = pathlib.Path(cache_dir)
-        self._context_chars = context_chars
-
-    def link(self, text: str, a: int, b: int) -> str | None:
-        lo = max(0, a - self._context_chars)
-        hi = min(len(text), b + self._context_chars)
-        marked = text[lo:a] + "【" + text[a:b] + "】" + text[b:hi]
-        raw = complete(
-            system=self._system,
-            user=marked,
-            cache_dir=self._cache_dir,
-            provider=self._provider,
-            model=self._model_name,
-            max_output_tokens=64,
-        )
-        answer = _FENCE_RE.sub("", raw.strip()).strip().strip('"')
-        if not answer or answer.upper() == "NONE":
-            return None
-        return self._label_index.get(answer.casefold())
 
 
 # --- Embedding-space and KB-only baselines -------------------------------------------

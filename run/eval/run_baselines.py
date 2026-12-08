@@ -20,13 +20,12 @@ Systems (:data:`SYSTEM_BUILDERS`; a new system is one builder and one entry ther
 - ``lexical`` — lemma match to KB labels (all regimes)
 - ``encoder`` — sentence-encoder cosine top-1 over KB label+description (all regimes;
   end-to-end reuses the lexical span proposer)
-- ``llm`` — LLM constrained choice over the KB (R1, R2; needs the ``eval`` extra and a
-  provider credential; responses are cached under ``--llm-cache-dir``). Must not be the
-  model that annotated the gold, or the comparison is circular.
-- ``llm_linker`` — LLM linking of every gold span of a document in one call, choosing a
-  canonical KB id and a direction (R1, R2; :mod:`pelinker.eval.llm_linker`). Same
-  provider options and the same caveat as ``llm``; ``--llm-base-url`` for an
-  ``openai-compatible`` endpoint. It shares its cache with ``run/eval/link_llm.py``.
+- ``llm`` — an LLM links every gold span of a document in one call, choosing a
+  canonical KB id and a direction (R1, R2; :mod:`pelinker.eval.llm_linker`). Needs the
+  ``eval`` extra and a provider credential; ``--llm-base-url`` for an
+  ``openai-compatible`` endpoint. Responses are cached under ``--llm-cache-dir``, shared
+  with ``run/eval/link_llm.py``. Must not be a model that annotated the gold, or the
+  comparison is circular.
 - ``linker`` — a fitted PELinker artifact (all regimes). R1 and R2 force a decision on
   each gold span's own window; an abstention, whatever gate made it, is a singleton in R1
   and not linked in R2. R2 and end-to-end project clusters through the catalog's
@@ -92,7 +91,6 @@ from pelinker.eval.baselines import (
     EncoderKnnBaseline,
     KbLabelMerge,
     LexicalLemmaBaseline,
-    LlmLinkerBaseline,
     WeakLabelClassifier,
     kb_label_to_id,
     precomputed_answer_fn,
@@ -444,21 +442,6 @@ def build_encoder(ctx: RunContext) -> list[System]:
 
 
 def build_llm(ctx: RunContext) -> list[System]:
-    o = ctx.options
-    cache = Path(o["llm_cache_dir"] or (ctx.report_dir / ".llm_cache"))
-    llm = LlmLinkerBaseline(
-        ctx.kb, model=o["llm_model"], cache_dir=cache, provider=o["llm_provider"]
-    )
-    return [
-        System(
-            name=f"llm:{o['llm_provider']}:{o['llm_model']}",
-            link=llm.link,
-            answer=id_answers(llm.link),
-        )
-    ]
-
-
-def build_llm_linker(ctx: RunContext) -> list[System]:
     from pelinker.eval.llm import LLMIncompleteError
     from pelinker.eval.llm_linker import KbLlmLinker
 
@@ -493,7 +476,7 @@ def build_llm_linker(ctx: RunContext) -> list[System]:
         ) from err
     return [
         System(
-            name=f"llm_linker:{o['llm_provider']}:{o['llm_model']}",
+            name=f"llm:{o['llm_provider']}:{o['llm_model']}",
             link=link,
             answer=answer,
             has_direction=True,
@@ -680,7 +663,6 @@ SYSTEM_BUILDERS: dict[str, Callable[[RunContext], list[System]]] = {
     "lexical": build_lexical,
     "encoder": build_encoder,
     "llm": build_llm,
-    "llm_linker": build_llm_linker,
     "linker": build_linker,
     "weak_clf": build_weak_clf,
     "kmeans": build_kmeans,
@@ -915,7 +897,7 @@ def _inclusion_manifest(path: str) -> dict[int, float]:
 @click.option(
     "--llm-base-url",
     default=None,
-    help="Endpoint for --llm-provider openai-compatible (system llm_linker).",
+    help="Endpoint for --llm-provider openai-compatible.",
 )
 @click.option(
     "--model-path",

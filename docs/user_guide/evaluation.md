@@ -323,7 +323,7 @@ uv run python run/eval/run_baselines.py \
 |--------|--------------|---------|
 | `lexical` | lemma match to KB labels — the floor | R1, R2, E2E |
 | `encoder` | sentence-encoder cosine top-1 over `label: description` | R1, R2, E2E (E2E reuses the lexical spans) |
-| `llm` | constrained choice over the KB, disk-cached | R1, R2 |
+| `llm` | an LLM picks a canonical KB id and a direction for every gold span of a document in one call (below), disk-cached | R1, R2 |
 | `linker` | a fitted PELinker artifact; R1 and R2 read its decision on each gold span's own window, and R2 and E2E project its clusters through the dominant map | R1, R2, E2E |
 | `weak_clf` | logistic regression from the linker's mention vectors to the weak-label relation id (`--weak-clf-space`) | R1, R2 |
 | `kmeans` | k-means in the linker's clustering space at its cluster count, and in its PCA space at the cluster count and at the number of modelled relations | R1, R2 (via each cluster's dominant weak label) |
@@ -369,7 +369,7 @@ R1 and R2 rows are given per slice: `all`, `modelled` (gold ids the system can e
 `itext` the document's position in the gold file; each row must match a gold span of that
 id.
 
-Configure the `llm` baseline with a model that did **not** annotate the gold, or the
+Configure the `llm` system with a model that did **not** annotate the gold, or the
 comparison is circular. Nothing enforces this.
 
 ### The KB-constrained LLM linker
@@ -405,7 +405,7 @@ error. Nothing is cached for it, so a re-run with a larger limit retries only th
 documents. Responses are cached under `--cache-dir` (default: `.llm_cache` beside the
 output), so scoring the same configuration later costs nothing.
 
-To score it, run `run_baselines.py` with `--systems llm_linker` and the same
+To score it, run `run_baselines.py` with `--systems llm` and the same
 `--llm-provider`, `--llm-model`, `--llm-base-url` and `--llm-cache-dir`: it replays the
 cache and scores the answers in R1 and R2 (direction included) beside the other systems.
 

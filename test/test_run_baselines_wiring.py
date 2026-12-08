@@ -310,9 +310,7 @@ def stubbed_llm(monkeypatch):
     monkeypatch.setattr(KbLlmLinker, "link_spans", link_spans)
 
 
-def test_llm_linker_system_scores_relation_and_direction(
-    tmp_path: Path, stubbed_llm
-) -> None:
+def test_llm_system_scores_relation_and_direction(tmp_path: Path, stubbed_llm) -> None:
     paths = _write_fixtures(tmp_path)
     out = tmp_path / "report"
 
@@ -326,7 +324,7 @@ def test_llm_linker_system_scores_relation_and_direction(
             "--report-dir",
             str(out),
             "--systems",
-            "llm_linker",
+            "llm",
             "--regimes",
             "r1,r2",
             "--llm-provider",
@@ -342,14 +340,14 @@ def test_llm_linker_system_scores_relation_and_direction(
     assert result.exit_code == 0, result.output
     r2 = pd.read_csv(out / "r2.csv")
     row = r2.loc[r2["slice"] == "all"].iloc[0]
-    assert row["system"] == "llm_linker:openai-compatible:some-open-model"
+    assert row["system"] == "llm:openai-compatible:some-open-model"
     assert row["n_linked"] == 2  # the third span abstained
     assert row["strict_correct"] == 2
     assert row["reldir_correct"] == 2
     assert (pd.read_csv(out / "r1.csv")["system"] == row["system"]).all()
 
 
-def test_llm_linker_refuses_a_base_url_for_another_provider(tmp_path: Path) -> None:
+def test_llm_system_refuses_a_base_url_for_another_provider(tmp_path: Path) -> None:
     paths = _write_fixtures(tmp_path)
 
     result = CliRunner().invoke(
@@ -362,7 +360,7 @@ def test_llm_linker_refuses_a_base_url_for_another_provider(tmp_path: Path) -> N
             "--report-dir",
             str(tmp_path / "report"),
             "--systems",
-            "llm_linker",
+            "llm",
             "--llm-provider",
             "anthropic",
             "--llm-base-url",

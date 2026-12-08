@@ -2,7 +2,7 @@
 
 Only the evaluation path talks to an LLM — the linker itself never does. Callers: gold
 pre-annotation (``run/eval/annotate_llm.py``) and the LLM linking baselines
-(:class:`pelinker.eval.baselines.LlmLinkerBaseline`, :mod:`pelinker.eval.llm_linker`).
+(:mod:`pelinker.eval.llm_linker`).
 
 Design points that matter for the measurement:
 
