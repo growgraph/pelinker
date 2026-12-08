@@ -888,15 +888,15 @@ class _ScreenedRowScores:
 class RowDecision:
     """What each gate of :meth:`Linker.predict` says about one row, unthresholded.
 
-    Fields after ``screener_pass`` are ``None`` when the screener rejected the row,
-    since no later gate runs on it.
+    Every gate is evaluated on every row, so the verdicts are independent: a row the
+    screener rejects still carries its OOV verdict, cluster and membership.
     """
 
     screener_pass: bool
-    oov_pass: bool | None = None
-    cluster_id: int | None = None
+    oov_pass: bool
+    cluster_id: int
     """``-1`` is noise."""
-    membership: float | None = None
+    membership: float
     entity_id: str | None = None
     """KB-out id of the cluster; ``None`` for noise or a cluster without one."""
     direction: str | None = None
@@ -2236,8 +2236,8 @@ class Linker:
         )
         return tt, mentions
 
-    def _score_screened_rows(self, embeddings_np: np.ndarray) -> _ScreenedRowScores:
-        """Manifold, cluster assignment and OOV gate for rows the screener kept."""
+    def _score_rows(self, embeddings_np: np.ndarray) -> _ScreenedRowScores:
+        """Manifold, cluster assignment, direction and OOV gate for each row."""
         assert self.transformer is not None
         umap_k, _, res_k, mah_k, ent_k = self.transformer.transform(embeddings_np)
         if self.entity_head is not None:
@@ -2284,7 +2284,8 @@ class Linker:
         :meth:`predict` keeps a row only when the screener passes it, the OOV gate
         passes it, its cluster is not noise, the cluster has a KB-out entity and the
         membership clears the threshold. Scoring a forced decision on a given span needs
-        each of those verdicts separately, so they are returned per row.
+        each of those verdicts separately, so every gate runs on every row, the
+        screener included.
         """
         if self.transformer is None or self.screener is None:
             raise ValueError(
@@ -2297,32 +2298,31 @@ class Linker:
             )
         embeddings_np = embeddings.detach().cpu().numpy()
         screener_neg = self.screener.predict_is_negative(embeddings_np)
-        decisions = [RowDecision(screener_pass=False) for _ in range(len(screener_neg))]
-        idx_keep = np.flatnonzero(~screener_neg)
-        if len(idx_keep) == 0:
-            return decisions
-        kept = self._score_screened_rows(embeddings_np[idx_keep])
-        for j, row_i in enumerate(idx_keep):
-            cluster_id = int(kept.cluster_ids[j])
-            entity_id = (
-                None
-                if cluster_id == -1
-                else self.cluster_id_to_entity_id.get(cluster_id)
-            )
-            decisions[int(row_i)] = RowDecision(
-                screener_pass=True,
-                oov_pass=not bool(kept.is_oov[j]),
-                cluster_id=cluster_id,
-                membership=float(kept.membership[j]),
-                entity_id=entity_id,
-                direction=None if kept.directions is None else kept.directions[j],
-                direction_score=(
-                    None
-                    if kept.direction_scores is None
-                    or kept.directions is None
-                    or kept.directions[j] is None
-                    else float(kept.direction_scores[j])
-                ),
+        if len(screener_neg) == 0:
+            return []
+        scores = self._score_rows(embeddings_np)
+        decisions: list[RowDecision] = []
+        for i in range(len(screener_neg)):
+            cluster_id = int(scores.cluster_ids[i])
+            direction = None if scores.directions is None else scores.directions[i]
+            decisions.append(
+                RowDecision(
+                    screener_pass=not bool(screener_neg[i]),
+                    oov_pass=not bool(scores.is_oov[i]),
+                    cluster_id=cluster_id,
+                    membership=float(scores.membership[i]),
+                    entity_id=(
+                        None
+                        if cluster_id == -1
+                        else self.cluster_id_to_entity_id.get(cluster_id)
+                    ),
+                    direction=direction,
+                    direction_score=(
+                        None
+                        if scores.direction_scores is None or direction is None
+                        else float(scores.direction_scores[i])
+                    ),
+                )
             )
         return decisions
 
@@ -2403,7 +2403,7 @@ class Linker:
                 )
             return [], None
 
-        kept = self._score_screened_rows(embeddings_np[idx_keep])
+        kept = self._score_rows(embeddings_np[idx_keep])
         cl_arr, cp_arr = kept.cluster_ids, kept.membership
         res_k, mah_k, ent_k = kept.pca_residual, kept.pca_mahalanobis, kept.entropy
         oov_scores_k, oov_gate_k = kept.projection_score, kept.is_oov

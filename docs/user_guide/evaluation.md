@@ -324,7 +324,7 @@ uv run python run/eval/run_baselines.py \
 | `lexical` | lemma match to KB labels — the floor | R1, R2, E2E |
 | `encoder` | sentence-encoder cosine top-1 over `label: description` | R1, R2, E2E (E2E reuses the lexical spans) |
 | `llm` | an LLM picks a canonical KB id and a direction for every gold span of a document in one call (below), disk-cached | R1, R2 |
-| `linker` | a fitted PELinker artifact; R1 and R2 read its decision on each gold span's own window, R2 and E2E project its clusters through the dominant map, and R2 takes the direction of that decision | R1, R2, E2E |
+| `linker` | a fitted PELinker artifact; R1 and R2 read its decision on each gold span's own window, where the negative screener does not apply (the span is given) but the OOV gate, the head and the threshold can abstain; R2 and E2E project its clusters through the dominant map, and R2 takes the direction of that decision | R1, R2, E2E |
 | `weak_clf` | logistic regression from the linker's mention vectors to the weak-label relation id (`--weak-clf-space`) | R1, R2 |
 | `kmeans` | k-means in the linker's clustering space at its cluster count, and in its PCA space at the cluster count and at the number of modelled relations | R1, R2 (via each cluster's dominant weak label) |
 | `agglomerative` | Ward clustering in the PCA space at the same two k (`--agglomerative-max-rows` caps the tree) | as `kmeans` |

@@ -292,6 +292,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `link_spans` no longer lets the negative screener make a given span abstain: the span is
+  a predicate mention by assumption, so R1 and R2 apply only the OOV gate, the head and
+  the threshold. `Linker.decide_rows` runs every gate on every row, and `RowDecision`'s
+  `oov_pass`, `cluster_id` and `membership` are always set.
+
 - Direction is decided per mention: a direction head (`pelinker.linker.direction_head`,
   `Linker.direction_head`) on the PCA output of each cluster replaces the cluster's
   dominant direction. `predict`, `/link`, `RowDecision` and `SpanLink` add

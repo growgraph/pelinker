@@ -27,8 +27,9 @@ Systems (:data:`SYSTEM_BUILDERS`; a new system is one builder and one entry ther
   with ``run/eval/link_llm.py``. Must not be a model that annotated the gold, or the
   comparison is circular.
 - ``linker`` — a fitted PELinker artifact (all regimes). R1 and R2 force a decision on
-  each gold span's own window; an abstention, whatever gate made it, is a singleton in R1
-  and not linked in R2. R2 and end-to-end project clusters through the catalog's
+  each gold span's own window. The span is given, so the negative screener does not
+  apply; an abstention by the OOV gate, the head or the threshold is a singleton in R1
+  and not linked in R2. End-to-end keeps every gate. R2 and end-to-end project clusters through the catalog's
   dominant map in canonical space; R2 reads each span's direction from the linker's
   own decision on it.
 - ``weak_clf`` — logistic regression from the linker's mention vectors to the weak-label

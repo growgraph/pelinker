@@ -6,6 +6,10 @@ by overlap mixes two questions: did it find the predicate, and did it link it ri
 the span covers (the window stage (A) would have drawn a training vector from) and
 returns what each gate of the linker says about that window.
 
+The span is given, so whether it is a predicate mention at all is already answered: the
+negative screener's verdict is reported but never makes a given span abstain. The OOV
+gate, the cluster head and the membership threshold decide whether the linker can link it.
+
 A span with no window of its own (longer than three words, or cut mid-token) falls back
 to the window with the largest Jaccard overlap (ties: the shorter window, then the
 first), and is marked ``overlap`` so it can be sliced out of a score.
@@ -81,10 +85,13 @@ def match_window(
 
 
 def _decided_entity(decision: RowDecision, threshold: float) -> str | None:
-    """The id :meth:`Linker.predict` would emit for this row, or ``None``."""
-    if not decision.screener_pass or not decision.oov_pass:
+    """The id the linker emits for this given span, or ``None``.
+
+    The screener is not consulted: a given span is a predicate mention by assumption.
+    """
+    if not decision.oov_pass:
         return None
-    if decision.membership is None or decision.membership < threshold:
+    if decision.membership < threshold:
         return None
     return decision.entity_id
 

@@ -77,10 +77,29 @@ def test_a_span_whose_window_passes_every_gate_is_linked(monkeypatch) -> None:
     assert link.direction_score == pytest.approx(0.7)
 
 
+def test_the_screener_never_makes_a_given_span_abstain(monkeypatch) -> None:
+    """A given span is a predicate mention by assumption; detection is not re-asked."""
+    screened_out = RowDecision(
+        screener_pass=False,
+        oov_pass=True,
+        cluster_id=3,
+        membership=0.8,
+        entity_id="K.3",
+        direction="forward",
+        direction_score=0.9,
+    )
+    linker = _stub_linker(monkeypatch, [(0, 5)], [screened_out])
+
+    (link,) = link_spans(linker, "text", [(0, 5)], threshold=0.5)
+
+    assert link.entity_id == "K.3"
+    assert link.direction == "forward"
+    assert link.decision is not None and link.decision.screener_pass is False
+
+
 @pytest.mark.parametrize(
     "decision",
     [
-        RowDecision(screener_pass=False),
         RowDecision(
             screener_pass=True,
             oov_pass=False,
@@ -103,7 +122,7 @@ def test_a_span_whose_window_passes_every_gate_is_linked(monkeypatch) -> None:
             entity_id=None,
         ),
     ],
-    ids=["screened-out", "oov", "below-threshold", "noise"],
+    ids=["oov", "below-threshold", "noise"],
 )
 def test_a_failed_gate_is_an_abstention_that_keeps_its_verdicts(
     monkeypatch, decision: RowDecision
@@ -171,3 +190,28 @@ def test_decide_rows_reports_every_row_without_a_threshold(monkeypatch) -> None:
     assert decisions[0].direction_score == pytest.approx(0.75)
     assert (decisions[1].direction, decisions[1].direction_score) == (None, None)
     assert all(d.screener_pass and d.oov_pass for d in decisions)
+
+
+def test_decide_rows_scores_rows_the_screener_rejects(monkeypatch) -> None:
+    linker = Linker()
+    linker.transformer = _DummyTransformer()
+    linker.clusterer = object()
+    linker.cluster_id_to_entity_id = {0: "K.0"}
+    linker.screener = NegativeClassScreener(
+        kind="lda", negative_label=NEGATIVE_LABEL, _estimator=None
+    )
+    monkeypatch.setattr(
+        linker.screener,
+        "predict_is_negative",
+        lambda X: np.array([True, False]),
+    )
+    monkeypatch.setattr(
+        "pelinker.model.approximate_predict",
+        lambda _c, _u: (np.array([0, 0]), np.array([0.9, 0.8])),
+    )
+
+    decisions = linker.decide_rows(torch.zeros((2, 4)))
+
+    assert [d.screener_pass for d in decisions] == [False, True]
+    assert [d.entity_id for d in decisions] == ["K.0", "K.0"]
+    assert decisions[0].membership == pytest.approx(0.9)
