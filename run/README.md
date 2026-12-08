@@ -38,6 +38,7 @@ run/
     ├── annotate_llm.py             # LLM pre-annotation of predicate mentions
     ├── link_llm.py                 # KB-constrained LLM linking of the gold spans
     ├── gold_review_sheet.py        # Review TSV round trip + Cohen's κ
+    ├── draw_pool.py                # Candidate merge pairs + split candidates for step 7
     ├── revision_sheet.py           # Blind merge / split adjudication → tier-2 reference
     ├── run_baselines.py            # Linker + reference, embedding and KB-only baselines
     ├── dataset_stats.py            # Corpus, KB, fit-report and gold statistics
@@ -198,6 +199,32 @@ polysemous relation, without clusters, to assign to the glosses. `import` writes
 accepted merges and senses as tier 2 for `pelinker.eval.reference.load_reference`, and κ
 against the second adjudicator's copy; `agreement` prints that κ alone. File formats: the
 script's docstring.
+
+### `draw_pool.py`
+
+Draws the inputs of step 7: the pool of candidate merge pairs and the split candidates.
+Each source proposes pairs of canonical relations: the persistent merges of
+`revision_persistence.py` (one source per `min_cluster_size`), the clustering baselines of
+`run_baselines.py` fitted the same way (pairs of components of one cluster, under
+`--min-within` / `--min-capture` / `--min-mentions`), `kb_label_merge`, labels sharing a
+content lemma, spans the two LLM annotators linked differently, and random pairs. At most
+`--max-per-source` (25) pairs are drawn per source. The splits are the persistent split
+classes seen at the most sizes, one per relation, shown at the largest; their clusters are
+the reference draw's, so pass that draw's `revision_grid_labels.parquet` as
+`--split-labels`.
+
+```bash
+uv run python run/eval/draw_pool.py \
+  --kb-csv-path data/derived/properties.synthesis.2.pairs.csv \
+  --persistence <workdir>/revision-persistence/persistence_proposals.csv \
+  --model-path <models>/<linker> --embeddings <workdir>/<mentions>.parquet \
+  --gold-a <workdir>/gold/gold.llm-a.json --gold-b <workdir>/gold/gold.llm-b.json \
+  --report-dir <workdir>/pool
+```
+
+Writes `pool.sheet.csv` (blind, `--pool-sheet` of `revision_sheet.py export`),
+`pool.key.csv` (sources and halves), `splits.csv` (`--splits`) and `pool_sources.json`
+(pairs proposed, drawn and pooled per source).
 
 ## Embedding Scripts
 

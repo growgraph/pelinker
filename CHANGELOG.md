@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `run/eval/draw_pool.py`: the candidate pair pool (persistent PELinker merges, clustering
+  baselines, KB label merge, shared lemma, annotator confusion, random) and the split
+  candidates, written for `revision_sheet.py export`.
 - `pelinker/eval/composition.py`: the dominant map of a catalog read in canonical space
   from the complete `entity_membership` (`dominant_components`, `dominant_margin`,
   `canonical_projection`), and the gold-composed catalog (`gold_assignments`, `rho_gold`).

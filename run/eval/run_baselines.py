@@ -391,6 +391,34 @@ class RunContext:
         transformer = self.transformer()
         return lambda x: project_embeddings(transformer, x, space)
 
+    def clustering_specs(
+        self, methods: Sequence[str]
+    ) -> list[tuple[ClusterMethod, EmbeddingSpace, int]]:
+        """:func:`clustering_specs` at the linker's cluster count and modelled relations."""
+        _, ids_train = self.training()
+        return clustering_specs(
+            methods,
+            n_clusters=len(self.linker().cluster_id_to_entity_id),
+            n_relations=len(set(ids_train)),
+        )
+
+    def fit_clustering(
+        self, method: ClusterMethod, space: EmbeddingSpace, k: int
+    ) -> EmbeddingClusterBaseline:
+        """One clustering baseline, fitted on the training mentions in ``space``."""
+        _, ids_train = self.training()
+        return EmbeddingClusterBaseline(
+            method=method,
+            k=k,
+            space=space,
+            seed=self.options["seed"],
+            max_fit_rows=(
+                self.options["agglomerative_max_rows"]
+                if method == "agglomerative"
+                else None
+            ),
+        ).fit(self.train_space(space), ids_train)
+
 
 def _canonical_ids(ctx: RunContext, ids: Sequence[str]) -> frozenset[str]:
     canonical = canonical_id_map(ctx.kb)
@@ -596,25 +624,11 @@ def _build_clustering(ctx: RunContext, method: ClusterMethod) -> list[System]:
         modelled_relations,
     )
 
-    _, ids_train = ctx.training()
-    n_clusters = len(ctx.linker().cluster_id_to_entity_id)
     projection = canonical_projection(ctx.kb)
     systems: list[System] = []
-    for method_, space, k in clustering_specs(
-        [method], n_clusters=n_clusters, n_relations=len(set(ids_train))
-    ):
+    for method_, space, k in ctx.clustering_specs([method]):
         t0 = time.perf_counter()
-        baseline = EmbeddingClusterBaseline(
-            method=method_,
-            k=k,
-            space=space,
-            seed=ctx.options["seed"],
-            max_fit_rows=(
-                ctx.options["agglomerative_max_rows"]
-                if method_ == "agglomerative"
-                else None
-            ),
-        ).fit(ctx.train_space(space), ids_train)
+        baseline = ctx.fit_clustering(method_, space, k)
         link = vector_link_fn(
             ctx.docs, ctx.embedder(), baseline.label, project=ctx.projector(space)
         )
