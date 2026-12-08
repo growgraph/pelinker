@@ -42,10 +42,20 @@ class SpanLink:
 
     @property
     def direction(self) -> str | None:
+        """The mention's own direction (:attr:`RowDecision.direction`) when linked."""
         return (
             None
             if self.entity_id is None or self.decision is None
-            else (self.decision.direction)
+            else self.decision.direction
+        )
+
+    @property
+    def direction_score(self) -> float | None:
+        """Probability of :attr:`direction`; ``None`` when there is no direction."""
+        return (
+            None
+            if self.entity_id is None or self.decision is None
+            else self.decision.direction_score
         )
 
 

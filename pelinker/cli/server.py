@@ -91,7 +91,7 @@ class LinkDebugRequest(_LinkTextsBody):
 @dataclass(frozen=True, slots=True)
 class ArtifactIdentity:
     """The ``.gz`` file the linker was loaded from, identified by its content, and the
-    artifact format version it was written in (``0``: written before stamping)."""
+    artifact format version it was written in."""
 
     path: str
     sha256: str
@@ -190,8 +190,8 @@ def build_info_payload(state: ServerState) -> dict[str, Any]:
         "cluster_count": len(cluster_ids),
         "transform_config": _transform_to_jsonable(linker),
         # True for a linker fitted with a class view: /link rows then carry
-        # ``direction_predicted``.
-        "emits_direction": bool(linker.cluster_direction),
+        # ``direction_predicted`` and ``direction_score``.
+        "emits_direction": linker.direction_head is not None,
     }
 
 

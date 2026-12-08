@@ -29,7 +29,8 @@ Systems (:data:`SYSTEM_BUILDERS`; a new system is one builder and one entry ther
 - ``linker`` — a fitted PELinker artifact (all regimes). R1 and R2 force a decision on
   each gold span's own window; an abstention, whatever gate made it, is a singleton in R1
   and not linked in R2. R2 and end-to-end project clusters through the catalog's
-  dominant map in canonical space.
+  dominant map in canonical space; R2 reads each span's direction from the linker's
+  own decision on it.
 - ``weak_clf`` — logistic regression from the linker's mention vectors to the weak-label
   relation id (R1, R2)
 - ``kmeans`` — k-means in the linker's clustering (UMAP) space at k = the linker's
@@ -494,7 +495,7 @@ def build_linker(ctx: RunContext) -> list[System]:
         modelled_relations,
         rho_gold,
     )
-    from pelinker.kb.kb_out import cluster_directions, fit_provenance_from_catalog
+    from pelinker.kb.kb_out import fit_provenance_from_catalog
 
     linker = ctx.linker()
     catalog = linker.kb_out_catalog
@@ -505,10 +506,7 @@ def build_linker(ctx: RunContext) -> list[System]:
         )
     try:
         projection = canonical_projection(ctx.kb, key="label")
-        directions = cluster_directions(catalog)
-        dominant = dominant_components(
-            catalog["entity_membership"], projection, directions=directions
-        )
+        dominant = dominant_components(catalog["entity_membership"], projection)
         modelled = modelled_relations(catalog["entity_membership"], projection)
     except ValueError as err:
         raise click.ClickException(f"linker catalog: {err}") from err
@@ -528,15 +526,17 @@ def build_linker(ctx: RunContext) -> list[System]:
         return table[(text, a, b)].entity_id
 
     def answer(text: str, a: int, b: int) -> LinkAnswer:
-        emitted = table[(text, a, b)].entity_id
-        if emitted is None:
+        link = table[(text, a, b)]
+        if link.entity_id is None:
             return ABSTAIN
-        component = dominant.get(emitted)
+        component = dominant.get(link.entity_id)
         if component is None:
-            raise ValueError(f"cluster {emitted!r} is not in the catalog's composition")
+            raise ValueError(
+                f"cluster {link.entity_id!r} is not in the catalog's composition"
+            )
         return LinkAnswer(
             relation=component.relation,
-            direction=component.direction,
+            direction=link.direction,
             margin=component.margin,
         )
 
@@ -558,7 +558,7 @@ def build_linker(ctx: RunContext) -> list[System]:
                 eid: c.relation for eid, c in dominant.items() if c.relation is not None
             },
             projection="dominant",
-            has_direction=bool(directions),
+            has_direction=linker.direction_head is not None,
             modelled=modelled,
             prep_seconds=prep,
         )
@@ -642,11 +642,7 @@ def dominant_answers(link: LinkFn, dominant: dict[str, Any]) -> AnswerFn:
         if emitted is None:
             return ABSTAIN
         component = dominant[emitted]
-        return LinkAnswer(
-            relation=component.relation,
-            direction=component.direction,
-            margin=component.margin,
-        )
+        return LinkAnswer(relation=component.relation, margin=component.margin)
 
     return answer
 

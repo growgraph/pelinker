@@ -190,7 +190,12 @@ def test_reldir_fit_reads_composition_between_relations_with_a_direction(
 
     # The converse entry never appears as its own entity: its mentions are regulates.
     assert _component_labels(linker) == {"regulates", "inhibits"}
-    assert sorted(set(linker.cluster_direction.values())) == ["forward", "inverse"]
+    head = linker.direction_head
+    assert head is not None
+    assert sorted({c.direction for c in head.constants.values()}) == [
+        "forward",
+        "inverse",
+    ]
 
     assert linker.kb_out_catalog is not None
     catalog = cast(dict[str, Any], linker.kb_out_catalog)
@@ -207,7 +212,8 @@ def test_raw_fit_keeps_matched_labels_and_no_direction(tmp_path: Path) -> None:
     linker = _fit(tmp_path, class_view="raw")
 
     assert "regulated by" in _component_labels(linker)
-    assert linker.cluster_direction == {}
+    assert linker.direction_head is None
+    assert linker.direction_fidelity is None
 
 
 def test_load_selection_frame_applies_the_view(tmp_path: Path) -> None:

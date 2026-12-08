@@ -5,7 +5,7 @@ matter for scoring:
 
 - the **dominant map** projects each cluster onto one KB relation, the top component
   after the composition is folded onto canonical relations (both members of a converse
-  pair count as one relation), with the cluster's dominant direction beside it;
+  pair count as one relation);
 - the **dominant margin**, top-1 minus top-2 mention share, says how clear that
   projection is. A small margin means the cluster is a near-even merge, so a caller may
   count a projection below a cut as an abstention rather than trust a near tie.
@@ -106,9 +106,6 @@ class DominantComponent:
     """The top component's share of the cluster's mentions."""
     margin: float
     """Top-1 minus top-2 share (:func:`dominant_margin`)."""
-    direction: str | None
-    """The cluster's dominant direction relative to its canonical relation; ``None``
-    when the composition carries no direction."""
 
 
 def cluster_shares(
@@ -151,7 +148,6 @@ def dominant_components(
     entity_membership: EntityMembership,
     projection: Mapping[str, str],
     *,
-    directions: Mapping[str, str] | None = None,
     passthrough: frozenset[str] = frozenset({NEGATIVE_LABEL}),
 ) -> dict[str, DominantComponent]:
     """The dominant map: cluster entity id → its top canonical component and margin.
@@ -161,7 +157,6 @@ def dominant_components(
     Args:
         entity_membership: The complete per-relation membership of a catalog.
         projection: Composition key → canonical id (:func:`canonical_projection`).
-        directions: Cluster entity id → dominant direction, where known.
         passthrough: Keys outside the KB kept as themselves; a cluster they dominate
             projects onto no relation.
     """
@@ -174,7 +169,6 @@ def dominant_components(
             relation=None if top in passthrough else top,
             share=share,
             margin=dominant_margin(shares),
-            direction=None if directions is None else directions.get(cluster),
         )
     return out
 

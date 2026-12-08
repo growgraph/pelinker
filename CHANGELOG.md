@@ -68,8 +68,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pelinker.__version__`. The server reports it as the OpenAPI version, and `/info` adds
   `package_version` and `artifact` (path, `sha256`, `size_bytes` of the loaded `.gz`).
 - Linker artifacts carry a format version (`LINKER_FORMAT_VERSION`, `Linker.format_version`,
-  `/info` `artifact.format_version`). An unstamped artifact loads as version 0; a newer one
-  is refused with `UnsupportedLinkerFormatError`.
+  `/info` `artifact.format_version`). `Linker.load` reads only `LINKER_FORMAT_VERSION`
+  and refuses any other with `UnsupportedLinkerFormatError`.
 - `run/loop.embed.kb.corpus.sh --encoder-batch-size N` (default 100).
 - Weak labels get three sense rules, declared in curated data and carried by the pairs KB.
   `data/curated/epistemic.csv` (`is_epistemic`) drops a mention of a verb that also means
@@ -139,15 +139,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `scale_curve.json` records `class_view` and `class_kb_sha256`
     (`load_scale_curve_file`). `pelinker-fit scale_curve_path=` warns when the curve was
     measured under another view or another KB.
-- A direction per cluster.
+- Direction under a class view.
   - Under a class view, the fit's catalog composition is read between canonical
     relations: the two voices of one relation are one entity whose clusters differ in
     direction, not two entities a cluster merged.
   - Each catalog cluster carries `direction_mix` and `dominant_direction`
     (`kb_out.annotate_cluster_directions`, `cluster_direction_summary`).
   - `kb_out_to_reldir_map` returns (input-KB id, direction) per KB-out id.
-  - `Linker.cluster_direction` holds the map, and `Linker.predict` and `/link` emit
-    `direction_predicted` for a linker fitted with a view.
+  - `Linker.predict` and `/link` emit `direction_predicted` for a linker fitted with a
+    view.
   - `/info` reports `emits_direction`.
   - The catalog's fit provenance records `class_view` and `class_kb_sha256`.
   - Mention `direction` and the view columns now travel into
@@ -289,6 +289,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Direction is decided per mention: a direction head (`pelinker.linker.direction_head`,
+  `Linker.direction_head`) on the PCA output of each cluster replaces the cluster's
+  dominant direction. `predict`, `/link`, `RowDecision` and `SpanLink` add
+  `direction_score`, the probability of the emitted direction; `Linker.cluster_direction`
+  is removed. The catalog's `dominant_direction` only describes the cluster.
+- The fit report adds `direction_fidelity`: head and one-direction-per-cluster accuracy
+  on the grouped holdout, in both predict modes.
+- `run_baselines.py`: the linker's R2 direction is its decision on each span.
+- `LINKER_FORMAT_VERSION` is 3, and `Linker.load` refuses every artifact of an older
+  format (unstamped included) with a message to re-fit.
 - `run_baselines.py`: `--regimes` takes `r1,r2,e2e` and replaces the linking-only regime
   with R2; the linker system decides on each gold span with `link_spans`, and R2 / E2E
   project its clusters through the canonical-space dominant map. `baseline_results.*` is
@@ -303,12 +313,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (cluster `-1`, omitted) where HDBSCAN would; its `score` is a regressor of HDBSCAN
   membership, so `thr_score` means the same in both predict modes. Head fitters take the
   teacher membership as an argument.
-- `LINKER_FORMAT_VERSION` is 2. A compact artifact of an older format is refused with
-  `UnsupportedLinkerFormatError` (re-fit it); legacy-mode artifacts load as before.
 - `distillation_fidelity` adds `noise_recall`, `noise_precision` and `n_student_noise`;
-  `score_corr_vs_teacher` now compares the membership score. Optional floors
-  (`distillation_min_noise_recall`, `distillation_min_noise_precision`,
-  `distillation_min_score_corr`) gate them; unset, they are reported only.
+  `score_corr_vs_teacher` now compares the membership score. Floors gate them by default:
+  `distillation_min_noise_recall=0.5`, `distillation_min_noise_precision=0.9`,
+  `distillation_min_score_corr=0.9` (`null` reports one ungated).
 - `run/analysis/compact_predict_study.py` gates arm D (the compact default), measures every
   arm's emit rate at one `--emit-threshold`, and reports noise and score checks.
 - `correlated with` (RO.0002610) is marked symmetric in `data/curated/symmetric.csv`,

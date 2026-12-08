@@ -364,7 +364,13 @@ def test_gates_pass_on_a_faithful_student() -> None:
     results = evaluate_gates(_metrics_with(), DistillationGateConfig())
 
     assert all(r.passed for r in results)
-    assert {r.name for r in results} == {"entity_agreement", "emit_rate"}
+    assert {r.name for r in results} == {
+        "entity_agreement",
+        "emit_rate",
+        "noise_recall",
+        "noise_precision",
+        "score_corr_vs_teacher",
+    }
 
 
 def test_agreement_gate_fires_below_the_bound() -> None:
@@ -419,12 +425,33 @@ def test_apply_gates_can_be_configured_to_raise() -> None:
         )
 
 
-def test_noise_and_score_bars_default_to_not_gated() -> None:
+def test_noise_and_score_bars_gate_by_default() -> None:
+    """A head that never abstains and whose score ignores membership fails the defaults."""
+    results = {
+        r.name: r
+        for r in evaluate_gates(
+            _metrics_with(
+                noise_recall=0.0, noise_precision=None, score_corr_vs_teacher=0.1
+            ),
+            DistillationGateConfig(),
+        )
+    }
+
+    assert not results["noise_recall"].passed
+    assert not results["score_corr_vs_teacher"].passed
+    assert results["entity_agreement"].passed
+
+
+def test_noise_and_score_bars_can_be_switched_off() -> None:
     results = evaluate_gates(
         _metrics_with(
             noise_recall=0.0, noise_precision=0.0, score_corr_vs_teacher=-1.0
         ),
-        DistillationGateConfig(),
+        DistillationGateConfig(
+            min_noise_recall=None,
+            min_noise_precision=None,
+            min_score_corr_vs_teacher=None,
+        ),
     )
 
     assert {r.name for r in results} == {"entity_agreement", "emit_rate"}

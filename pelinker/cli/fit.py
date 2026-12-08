@@ -177,10 +177,10 @@ class FitCliConfig:
     distillation_min_entity_agreement: float = 0.95
     distillation_max_emit_rate_rel_delta: float = 0.10
     distillation_emit_rate_threshold: float = 0.3
-    distillation_min_noise_recall: float | None = None
-    distillation_min_noise_precision: float | None = None
-    distillation_min_score_corr: float | None = None
-    """Floors on the head's abstention and score fidelity; unset reports them ungated."""
+    distillation_min_noise_recall: float | None = 0.5
+    distillation_min_noise_precision: float | None = 0.9
+    distillation_min_score_corr: float | None = 0.9
+    """Floors on the head's abstention and score fidelity; ``null`` reports one ungated."""
     distillation_on_failure: str = "warn"
     """``warn`` keeps the fitted model and records the failure; ``raise`` aborts the fit."""
     parametric_umap_n_training_epochs: int = 10

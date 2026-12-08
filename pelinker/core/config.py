@@ -267,15 +267,17 @@ class DistillationGateConfig:
     """Cap on |student - teacher| / teacher emit rate at :attr:`emit_rate_threshold`."""
     emit_rate_threshold: float = 0.3
     """Reference ``thr_score`` for the emit-rate comparison."""
-    min_noise_recall: float | None = None
+    min_noise_recall: float | None = 0.5
     """Floor on the share of teacher-noise holdout rows the head calls noise; ``None``
-    reports it without gating."""
-    min_noise_precision: float | None = None
+    reports it without gating. Teacher noise is rare, so the floor leaves room for the
+    sampling spread of a small count while still failing a head that never abstains."""
+    min_noise_precision: float | None = 0.9
     """Floor on the share of head-noise holdout rows the teacher calls noise; ``None``
     reports it without gating."""
-    min_score_corr_vs_teacher: float | None = None
+    min_score_corr_vs_teacher: float | None = 0.9
     """Floor on the correlation of the head's score with teacher membership; ``None``
-    reports it without gating."""
+    reports it without gating. Below it, ``thr_score`` no longer means the same in both
+    predict modes."""
     on_failure: Literal["warn", "raise"] = "warn"
     """``warn`` keeps the fitted model (and records the failure); ``raise`` aborts.
 
@@ -333,6 +335,8 @@ class LinkerFitConfig:
     batch_size: int = 1000
     drop_rare_entities: bool = False
     min_mentions_per_entity: int = 20
+    """Floor for :attr:`drop_rare_entities`, and the mentions each of ``forward`` and
+    ``inverse`` needs in a cluster for the direction head to fit a model there."""
     max_mentions_per_entity: int | None = None
     max_mentions_negative: int | None = None
     mention_cap_seed: int = 13
@@ -380,10 +384,10 @@ class LinkerFitConfig:
     """Hidden layer sizes of the compact head's classifier and membership regressor
     (ignored in ``legacy`` mode)."""
     entity_head_holdout_fraction: float = 0.15
-    """Rows withheld from entity-head training to measure distillation fidelity.
+    """Rows withheld from entity-head and direction-head training to measure
+    distillation and direction fidelity; the shipped heads are refit on every row.
 
-    ``0.0`` trains on every teacher-labelled row (the pre-fidelity behaviour) and skips
-    the measurement — use it only to reproduce an existing artifact.
+    ``0.0`` skips both measurements.
     """
     entity_head_holdout_group_col: str = "pmid"
     """Column kept whole across the holdout split; mentions from one document are

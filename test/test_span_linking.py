@@ -8,6 +8,7 @@ import torch
 
 from pelinker.clustering.transform import TransformConfig
 from pelinker.core.onto import NEGATIVE_LABEL, MentionCandidate
+from pelinker.linker.direction_head import ConstantDirection, DirectionHead
 from pelinker.linker.span_linking import link_spans, match_window
 from pelinker.model import Linker, RowDecision
 from pelinker.screener.ambient import NegativeClassScreener
@@ -61,6 +62,7 @@ _PASS = RowDecision(
     membership=0.8,
     entity_id="K.3",
     direction="inverse",
+    direction_score=0.7,
 )
 
 
@@ -72,6 +74,7 @@ def test_a_span_whose_window_passes_every_gate_is_linked(monkeypatch) -> None:
     assert link.window_match == "exact"
     assert link.entity_id == "K.3"
     assert link.direction == "inverse"
+    assert link.direction_score == pytest.approx(0.7)
 
 
 @pytest.mark.parametrize(
@@ -111,6 +114,7 @@ def test_a_failed_gate_is_an_abstention_that_keeps_its_verdicts(
 
     assert link.entity_id is None
     assert link.direction is None
+    assert link.direction_score is None
     assert link.decision == decision
 
 
@@ -138,13 +142,18 @@ class _DummyTransformer:
         z = np.zeros(n, dtype=np.float32)
         return np.zeros((n, 2), dtype=np.float32), None, z, z, z
 
+    def pca_coordinates(self, embeddings: np.ndarray) -> np.ndarray:
+        return np.zeros((embeddings.shape[0], 2), dtype=np.float32)
+
 
 def test_decide_rows_reports_every_row_without_a_threshold(monkeypatch) -> None:
     linker = Linker()
     linker.transformer = _DummyTransformer()
     linker.clusterer = object()
     linker.cluster_id_to_entity_id = {0: "K.0"}
-    linker.cluster_direction = {"K.0": "forward"}
+    linker.direction_head = DirectionHead(
+        models={}, constants={0: ConstantDirection("forward", 0.75)}
+    )
     linker.screener = NegativeClassScreener(
         kind="lda", negative_label=NEGATIVE_LABEL, _estimator=None
     )
@@ -159,4 +168,6 @@ def test_decide_rows_reports_every_row_without_a_threshold(monkeypatch) -> None:
     assert [d.cluster_id for d in decisions] == [0, -1, 0]
     assert decisions[2].membership == pytest.approx(0.05)
     assert decisions[0].direction == "forward"
+    assert decisions[0].direction_score == pytest.approx(0.75)
+    assert (decisions[1].direction, decisions[1].direction_score) == (None, None)
     assert all(d.screener_pass and d.oov_pass for d in decisions)

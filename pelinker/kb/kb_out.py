@@ -498,31 +498,16 @@ def annotate_cluster_directions(
     assignments: pd.DataFrame,
     *,
     direction_column: str = RELATION_DIRECTION_COLUMN,
-) -> dict[str, str]:
+) -> None:
     """Add ``direction_mix`` / ``dominant_direction`` to each catalog cluster, in place.
 
-    Returns:
-        KB-out entity id → dominant direction, for the clusters that have one. This is
-        the direction the linker emits for a mention it links to that entity.
+    They describe the cluster; the linker decides each mention's direction itself.
     """
     summary = cluster_direction_summary(assignments, direction_column=direction_column)
-    by_entity: dict[str, str] = {}
     for cluster in catalog.get("clusters", []):
         info = summary.get(int(cluster["cluster_id"]))
-        if info is None:
-            continue
-        cluster.update(info)
-        by_entity[str(cluster["entity_id"])] = str(info["dominant_direction"])
-    return by_entity
-
-
-def cluster_directions(catalog: dict[str, Any]) -> dict[str, str]:
-    """KB-out entity id → the cluster's dominant direction, where the catalog has one."""
-    return {
-        str(c["entity_id"]): str(c["dominant_direction"])
-        for c in catalog.get("clusters", [])
-        if c.get("dominant_direction") is not None
-    }
+        if info is not None:
+            cluster.update(info)
 
 
 def fit_provenance_from_catalog(catalog: dict[str, Any]) -> KbOutFitProvenance:

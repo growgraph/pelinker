@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 
 from pelinker.core.config import ScreenerKind
+from pelinker.linker.direction_head import DirectionFidelityMetrics
 from pelinker.linker.distillation import DistillationFidelityMetrics
 from pelinker.core.scaling import MinClusterSizeProvenance
 
@@ -311,6 +312,11 @@ class ModelSelectionReport:
     """Held-out agreement between the compact entity head and its HDBSCAN teacher.
 
     ``None`` for legacy fits (no student) and when the holdout was disabled or skipped.
+    """
+    direction_fidelity: DirectionFidelityMetrics | None = None
+    """Held-out accuracy of the direction head and of one direction per cluster.
+
+    ``None`` for a fit without a class view and when the holdout was disabled or skipped.
     """
     min_cluster_size_provenance: MinClusterSizeProvenance | None = None
     """Where :attr:`hyperparameters` ``min_cluster_size`` came from (linker fit only).

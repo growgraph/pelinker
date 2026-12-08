@@ -295,6 +295,12 @@ class EmbeddingTransformer:
         spectral_entropy = -np.sum(p * np.log(p + self._entropy_log_eps), axis=1)
         return residual_norms, mahalanobis, spectral_entropy
 
+    def pca_coordinates(self, embeddings: np.ndarray) -> np.ndarray:
+        """PCA output of ``embeddings``: the input of the clustering manifold."""
+        if self.pca is None:
+            raise ValueError("PCA is not initialized")
+        return self.pca.transform(self._l2_normalize_rows(embeddings))
+
     def fit(self, embeddings: np.ndarray) -> EmbeddingTransformer:
         """
         Fit the transformation pipeline on training embeddings.

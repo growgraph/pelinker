@@ -113,7 +113,6 @@ def test_dominance_is_read_in_canonical_space_from_the_full_membership() -> None
     assert top.relation == "R.1"
     assert top.share == pytest.approx(11 / 20)
     assert top.margin == pytest.approx(2 / 20)
-    assert top.direction is None  # a catalog without a view carries no direction
 
 
 def test_a_near_tie_has_a_small_margin_and_a_deterministic_winner() -> None:
@@ -144,16 +143,6 @@ def test_an_unknown_composition_key_is_refused() -> None:
     membership = {"teleports": [{"entity_id": "K.1", "within_cluster_fraction": 1.0}]}
     with pytest.raises(ValueError, match="not in the KB"):
         dominant_components(membership, canonical_projection(_kb(), key="label"))
-
-
-def test_directions_ride_along_with_the_dominant_relation() -> None:
-    membership = {"causes": [{"entity_id": "K.1", "within_cluster_fraction": 1.0}]}
-    (top,) = dominant_components(
-        membership,
-        canonical_projection(_kb(), key="label"),
-        directions={"K.1": "inverse"},
-    ).values()
-    assert top.direction == "inverse"
 
 
 # --- gold-composed catalog -----------------------------------------------------------

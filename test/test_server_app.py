@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 import pelinker
 from pelinker.cli.server import ServerCliConfig, create_app
 from pelinker.core.config import EmbeddingModelMetadata, KBConfig
+from pelinker.linker.direction_head import ConstantDirection, DirectionHead
 from pelinker.model import LINKER_FORMAT_VERSION, Linker, LinkerPredictResult
 
 _ENTITY_ROW: dict[str, object] = {
@@ -37,6 +38,8 @@ _ENTITY_ROW: dict[str, object] = {
     "pca_spectral_entropy": 0.3,
     "anomaly_score_max_z": 0.4,
     "projection_score": 0.5,
+    "direction_predicted": "inverse",
+    "direction_score": 0.85,
     "mention_source_index": 0,
 }
 _LOW_SCORE_ROW: dict[str, object] = {
@@ -148,6 +151,7 @@ def test_link_filters_by_threshold_and_uses_public_fields(
     assert [e["mention"] for e in entities] == ["suppress"]
     row = entities[0]
     assert (row["a"], row["b"]) == (103, 111)
+    assert (row["direction_predicted"], row["direction_score"]) == ("inverse", 0.85)
     for hidden in ("pca_residual", "projection_score", "word_grouping", "a_abs"):
         assert hidden not in row
     (call,) = predict_calls
@@ -211,3 +215,17 @@ def test_malformed_payload_is_rejected(
     r = client.post(route, json=payload)
     assert r.status_code == 422
     assert predict_calls == []
+
+
+def test_info_says_a_linker_with_a_direction_head_emits_direction(
+    tmp_path: Path, predict_calls: list[dict[str, Any]]
+) -> None:
+    linker = Linker()
+    linker.direction_head = DirectionHead(
+        models={}, constants={0: ConstantDirection("forward", 1.0)}
+    )
+    base = tmp_path / "directed"
+    linker.dump(base)
+
+    with TestClient(create_app(ServerCliConfig(model_file_spec=str(base)))) as c:
+        assert c.get("/info").json()["emits_direction"] is True

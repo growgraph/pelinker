@@ -256,6 +256,11 @@ def clustering_report_to_jsonable_dict(report: ModelSelectionReport) -> dict[str
             if report.distillation_fidelity is None
             else report.distillation_fidelity.to_jsonable()
         ),
+        "direction_fidelity": (
+            None
+            if report.direction_fidelity is None
+            else report.direction_fidelity.to_jsonable()
+        ),
         "n_rows_realized": (
             None if report.n_rows_realized is None else int(report.n_rows_realized)
         ),

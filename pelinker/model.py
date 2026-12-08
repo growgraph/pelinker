@@ -30,10 +30,18 @@ from pelinker.core.config import (
 )
 from pelinker.linker.distillation import (
     DistillationFidelityMetrics,
+    HoldoutSplit,
     apply_gates,
     cluster_to_entity_map,
     evaluate_distillation_fidelity,
     grouped_holdout_split,
+)
+from pelinker.linker.direction_head import (
+    DirectionFidelityMetrics,
+    DirectionHead,
+    cluster_majority_directions,
+    evaluate_direction_fidelity,
+    fit_direction_head,
 )
 from pelinker.linker.entity_head import EntityHead, fit_mlp_entity_head
 from pelinker.screener.projection import (
@@ -120,21 +128,17 @@ DEFAULT_CLUSTER_MEMBERSHIP_THRESHOLD = 0.3
 
 _ROW_ID_COL = "_pelinker_row_id"
 
-LINKER_FORMAT_VERSION = 2
-"""Format of the artifact :meth:`Linker.dump` writes. An artifact without a stamp reads as
-``0`` and loads through the :data:`_LINKER_LOAD_DEFAULTS` backfill; one newer than this is
-refused. Bump it when a change to the pickled state needs more than a backfilled default.
+LINKER_FORMAT_VERSION = 3
+"""Format of the artifact :meth:`Linker.dump` writes, and the only one :meth:`Linker.load`
+reads: an older or newer artifact is refused. Bump it with any change to the pickled
+state.
 
-Version 2: the compact entity head has a noise class and a membership regressor."""
-
-_COMPACT_MIN_FORMAT_VERSION = 2
-"""Oldest format whose compact entity head this code predicts with; an older compact
-head cannot abstain and scores by class probability, so it is refused, not adapted."""
+Version 3: direction is decided per mention by a direction head."""
 
 
 class UnsupportedLinkerFormatError(ValueError):
-    """A linker artifact was written in a format this code does not read: newer than
-    :data:`LINKER_FORMAT_VERSION`, or a compact artifact older than format 2."""
+    """A linker artifact was written in a format other than
+    :data:`LINKER_FORMAT_VERSION`."""
 
 
 def _check_linker_format_version(version: int) -> None:
@@ -143,25 +147,19 @@ def _check_linker_format_version(version: int) -> None:
             f"linker artifact format version {version} is newer than the "
             f"{LINKER_FORMAT_VERSION} this pelinker reads; upgrade pelinker"
         )
-
-
-def _check_compact_format_version(linker: Linker, version: int) -> None:
-    if version >= _COMPACT_MIN_FORMAT_VERSION:
-        return
-    if linker.entity_head is None and linker.predict_mode != "compact":
-        return
-    raise UnsupportedLinkerFormatError(
-        f"compact linker artifact format version {version} predates format "
-        f"{_COMPACT_MIN_FORMAT_VERSION}, whose entity head abstains on noise and scores "
-        f"by regressed membership; re-fit the linker with this pelinker"
-    )
+    if version < LINKER_FORMAT_VERSION:
+        raise UnsupportedLinkerFormatError(
+            f"linker artifact format version {version} predates format "
+            f"{LINKER_FORMAT_VERSION}, which decides direction per mention; re-fit the "
+            f"linker with this pelinker"
+        )
 
 
 def _restore_linker(format_version: int) -> Linker:
     """Unpickling entry point (see :meth:`Linker.__reduce__`).
 
-    Runs on the first opcodes of the pickle stream, so a too-new artifact is refused
-    before any of the model state is unpickled.
+    Runs on the first opcodes of the pickle stream, so an artifact of another format is
+    refused before any of the model state is unpickled.
     """
     _check_linker_format_version(format_version)
     return Linker.__new__(Linker)
@@ -171,38 +169,6 @@ def _is_parametric_import_error(exc: ImportError) -> bool:
     return exc.name in ("tensorflow", "keras", "tf_keras") or "parametric_umap" in str(
         exc
     )
-
-
-_LINKER_LOAD_DEFAULTS: dict[str, object] = {
-    "embedding_metadata": None,
-    "kb_config": None,
-    "_hf_models_by_type": {},
-    "training_cluster_frame": None,
-    "training_pca_residuals": None,
-    "training_pca_mahalanobis": None,
-    "training_pca_spectral_entropy": None,
-    "projection": None,
-    "training_umap_clustering": None,
-    "training_cluster_viz": None,
-    "training_pca_reduced": None,
-    "cluster_composition": None,
-    "cluster_consensus_names": {},
-    "cluster_derived_labels_map": {},
-    "kb_in_labels_map": {},
-    "kb_in_entity_clusters": {},
-    "cluster_id_to_entity_id": {},
-    "kb_out_catalog": None,
-    "nlp_model_name": "en_core_web_lg",
-    "_nlp": None,
-    "screener_in_sample_metrics": None,
-    "clustering_fit_metrics": None,
-    "_fit_clustering_report": None,
-    "entity_head": None,
-    "predict_mode": "legacy",
-    "min_cluster_size_provenance": None,
-    "distillation_fidelity": None,
-    "cluster_direction": {},
-}
 
 
 @dataclass(frozen=True, slots=True)
@@ -398,6 +364,40 @@ def _log_min_cluster_size_provenance(prov: MinClusterSizeProvenance) -> None:
     )
 
 
+def _fit_holdout_split(
+    manifold_full: pd.DataFrame, fit_cfg: LinkerFitConfig
+) -> HoldoutSplit | None:
+    """The grouped holdout both fidelity measurements score on, or ``None``.
+
+    ``None`` when ``entity_head_holdout_fraction`` is 0, or when the frame is too small
+    or degenerate to split: a reason to skip the measurements, not to abandon the fit.
+    """
+    holdout_fraction = float(fit_cfg.entity_head_holdout_fraction)
+    if holdout_fraction <= 0.0:
+        logger.info(
+            "entity_head_holdout_fraction=0: distillation and direction fidelity NOT "
+            "measured"
+        )
+        return None
+    try:
+        split = grouped_holdout_split(
+            manifold_full,
+            holdout_fraction=holdout_fraction,
+            random_state=fit_cfg.entity_head_holdout_seed,
+            group_col=fit_cfg.entity_head_holdout_group_col,
+        )
+    except ValueError as exc:
+        logger.warning("Skipping held-out fidelity measurements: %s", exc)
+        return None
+    logger.info(
+        "Holdout for fidelity measurements: %d/%d rows (grouped by %s)",
+        len(split.holdout_idx),
+        len(manifold_full),
+        split.grouping,
+    )
+    return split
+
+
 def _fit_entity_head_with_fidelity(
     *,
     manifold_full: pd.DataFrame,
@@ -405,27 +405,27 @@ def _fit_entity_head_with_fidelity(
     teacher_labels: np.ndarray,
     teacher_scores: np.ndarray,
     exact_label_mask: np.ndarray,
+    split: HoldoutSplit | None,
     fit_cfg: LinkerFitConfig,
 ) -> tuple[EntityHead, DistillationFidelityMetrics | None]:
     """Train the compact head on a held-out split and score it against its teacher.
 
     ``teacher_scores`` is the membership the head regresses (``0`` on noise rows).
 
-    With ``entity_head_holdout_fraction == 0`` this trains on every teacher-labelled row
-    (the pre-fidelity behaviour) and returns no metrics. Otherwise the head never sees
-    the holdout rows, so the reported agreement is genuinely out of sample.
+    Without a ``split`` this trains on every teacher-labelled row and returns no
+    metrics. Otherwise a probe head never sees the holdout rows, so the reported
+    agreement is genuinely out of sample.
 
     The head is also refit on **all** rows afterwards: the shipped model should use every
     label available, and the holdout exists to measure the recipe, not to be permanently
     withheld from the artifact.
     """
     hidden = tuple(int(h) for h in fit_cfg.entity_head_hidden_layers)
-    holdout_fraction = float(fit_cfg.entity_head_holdout_fraction)
 
-    if holdout_fraction <= 0.0:
+    if split is None:
         logger.info(
             "Fitting MLP entity head hidden_layers=%s on all full-manifold labels "
-            "(entity_head_holdout_fraction=0: distillation fidelity NOT measured)",
+            "(no holdout: distillation fidelity NOT measured)",
             hidden,
         )
         return (
@@ -445,9 +445,9 @@ def _fit_entity_head_with_fidelity(
         teacher_labels=teacher_labels,
         teacher_scores=teacher_scores,
         exact_label_mask=exact_label_mask,
+        split=split,
         fit_cfg=fit_cfg,
         hidden=hidden,
-        holdout_fraction=holdout_fraction,
     )
     # Gates run outside the measurement's error handling: an unmeasurable holdout is a
     # reason to skip, but a gate breach is a deliberate signal that must propagate.
@@ -508,24 +508,18 @@ def _measure_distillation_fidelity(
     teacher_labels: np.ndarray,
     teacher_scores: np.ndarray,
     exact_label_mask: np.ndarray,
+    split: HoldoutSplit,
     fit_cfg: LinkerFitConfig,
     hidden: tuple[int, ...],
-    holdout_fraction: float,
 ) -> DistillationFidelityMetrics | None:
-    """Train a probe head on a holdout split and score it, or return ``None``.
+    """Train a probe head on the train side of ``split`` and score it, or return ``None``.
 
-    Returns ``None`` when the frame is too small or degenerate to split, or when the
-    probe cannot be trained (e.g. the training side lost a cluster). Those are reasons
-    to skip the measurement, not to abandon an otherwise valid fit — so they are logged
-    and swallowed here, deliberately *before* gate evaluation.
+    Returns ``None`` when the probe cannot be trained (e.g. the training side lost a
+    cluster). That is a reason to skip the measurement, not to abandon an otherwise
+    valid fit — so it is logged and swallowed here, deliberately *before* gate
+    evaluation.
     """
     try:
-        split = grouped_holdout_split(
-            manifold_full,
-            holdout_fraction=holdout_fraction,
-            random_state=fit_cfg.entity_head_holdout_seed,
-            group_col=fit_cfg.entity_head_holdout_group_col,
-        )
         logger.info(
             "Fitting probe entity head hidden_layers=%s on %d/%d rows "
             "(%d held out, grouped by %s)",
@@ -586,6 +580,67 @@ def _measure_distillation_fidelity(
 
 def _fmt_opt(x: float | None) -> str:
     return "n/a" if x is None else f"{x:.4f}"
+
+
+def _fit_direction_head_with_fidelity(
+    *,
+    manifold_full: pd.DataFrame,
+    pca_full: np.ndarray,
+    cluster_labels: np.ndarray,
+    split: HoldoutSplit | None,
+    fit_cfg: LinkerFitConfig,
+) -> tuple[DirectionHead | None, DirectionFidelityMetrics | None]:
+    """Fit the direction head on every clustered row; score a probe on ``split``.
+
+    ``manifold_full`` holds no negative-label rows. A frame without the class-view
+    columns (a ``raw`` fit) has no direction to learn: no head, no metrics. The probe
+    never sees the holdout rows; the shipped head is trained on all of them, as the
+    entity head is. The per-direction floor is ``min_mentions_per_entity``, the fit's
+    floor for a class to count.
+    """
+    if RELATION_DIRECTION_COLUMN not in manifold_full.columns:
+        return None, None
+    relations = manifold_full[RELATION_COLUMN].to_numpy()
+    directions = manifold_full[RELATION_DIRECTION_COLUMN].to_numpy()
+
+    def fit_on(idx: np.ndarray) -> DirectionHead:
+        return fit_direction_head(
+            cluster_labels[idx],
+            pca_full[idx],
+            relations[idx],
+            directions[idx],
+            min_class_size=fit_cfg.min_mentions_per_entity,
+            random_state=fit_cfg.base_seed,
+        )
+
+    metrics: DirectionFidelityMetrics | None = None
+    if split is not None:
+        train, hold = split.train_idx, split.holdout_idx
+        metrics = evaluate_direction_fidelity(
+            head=fit_on(train),
+            cluster_ids=cluster_labels[hold],
+            X_pca=pca_full[hold],
+            directions=directions[hold],
+            cluster_direction=cluster_majority_directions(
+                cluster_labels[train], directions[train]
+            ),
+        )
+        logger.info(
+            "Direction fidelity on %d oriented holdout rows: head accuracy=%s "
+            "(balanced %s), one-per-cluster accuracy=%s (balanced %s)",
+            metrics.n_oriented,
+            _fmt_opt(metrics.head_accuracy),
+            _fmt_opt(metrics.head_balanced_accuracy),
+            _fmt_opt(metrics.cluster_accuracy),
+            _fmt_opt(metrics.cluster_balanced_accuracy),
+        )
+    head = fit_on(np.arange(len(manifold_full)))
+    logger.info(
+        "Direction head: %d cluster(s) with a model, %d constant",
+        head.n_clusters_with_model,
+        head.n_clusters_constant,
+    )
+    return head, metrics
 
 
 def _predict_cluster_labels_on_full_manifold(
@@ -784,11 +839,8 @@ def _finalize_linker_cluster_state(
         naming=kb_out_naming,
         kb_in_labels_map_path=kb_in_labels_map_path,
     )
-    linker.cluster_direction = (
+    if RELATION_DIRECTION_COLUMN in tcf.columns:
         annotate_cluster_directions(linker.kb_out_catalog, tcf)
-        if RELATION_DIRECTION_COLUMN in tcf.columns
-        else {}
-    )
     labels_map = linker.kb_out_catalog["labels_map"]
     linker.labels_map = {str(k): str(v) for k, v in labels_map.items()}
     linker.cluster_derived_labels_map = dict(linker.labels_map)
@@ -827,6 +879,9 @@ class _ScreenedRowScores:
     entropy: np.ndarray
     projection_score: np.ndarray
     is_oov: np.ndarray
+    directions: list[str | None] | None
+    """Direction head's verdict per row; ``None`` for a linker without a head."""
+    direction_scores: np.ndarray | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -845,7 +900,10 @@ class RowDecision:
     entity_id: str | None = None
     """KB-out id of the cluster; ``None`` for noise or a cluster without one."""
     direction: str | None = None
-    """The cluster's dominant direction, for a linker fitted under a class view."""
+    """The mention's direction relative to its cluster's canonical relation, from the
+    direction head of a linker fitted under a class view; ``None`` on noise."""
+    direction_score: float | None = None
+    """Probability of :attr:`direction`."""
 
 
 class EntityPredictionRow(TypedDict):
@@ -982,9 +1040,6 @@ class Linker:
         self.kb_in_labels_map: dict[str, str] = {}
         self.kb_in_entity_clusters: dict[str, int] = {}
         self.cluster_id_to_entity_id: dict[int, str] = {}
-        self.cluster_direction: dict[str, str] = {}
-        """KB-out entity id → dominant direction of its training mentions, relative to
-        the canonical relation. Empty for a fit without a class view."""
         self.kb_out_catalog: dict[str, object] | None = None
         self.screener: NegativeClassScreener | None = None
         self.screener_in_sample_metrics: NegativeScreenerInSampleMetrics | None = None
@@ -999,6 +1054,10 @@ class Linker:
         self.distillation_fidelity: DistillationFidelityMetrics | None = kwargs.pop(
             "distillation_fidelity", None
         )
+        self.direction_head: DirectionHead | None = kwargs.pop("direction_head", None)
+        """Per-mention direction relative to the canonical relation; ``None`` for a fit
+        without a class view, which emits no direction."""
+        self.direction_fidelity: DirectionFidelityMetrics | None = None
         self._hf_tokenizer = None
         self._hf_model = None
         self._hf_models_by_type: dict[str, tuple[object, object]] = {}
@@ -1006,8 +1065,8 @@ class Linker:
         self._nlp: object | None = None
         self._fit_clustering_report: ModelSelectionReport | None = None
         self.format_version: int = LINKER_FORMAT_VERSION
-        """Artifact format this linker was loaded from (``0``: written before stamping);
-        :data:`LINKER_FORMAT_VERSION` for a linker built in this process or just dumped."""
+        """Artifact format this linker was written in: :data:`LINKER_FORMAT_VERSION`,
+        the only one :meth:`load` accepts."""
 
     def __reduce__(self) -> tuple[object, ...]:
         # The format version is the reconstructor's argument, so unpickling checks it
@@ -1092,15 +1151,18 @@ class Linker:
         """Read a linker written by :meth:`dump`.
 
         Raises:
-            UnsupportedLinkerFormatError: the artifact's format version is newer than
-                :data:`LINKER_FORMAT_VERSION`, or it is a compact artifact older than
-                format 2 (re-fit it).
+            UnsupportedLinkerFormatError: the artifact's format version is not
+                :data:`LINKER_FORMAT_VERSION` (an older one: re-fit it).
             ParametricUMAPUnavailableError: the artifact holds a ParametricUMAP and
                 TensorFlow (the ``parametric`` extra) is not installed.
         """
         path = _linker_artifact_gz_path(file_spec)
         try:
             pe_model = joblib.load(path)
+            # An artifact pickled without the stamping reconstructor reads as version 0.
+            _check_linker_format_version(
+                int(pe_model.__dict__.get("format_version", 0))
+            )
         except UnsupportedLinkerFormatError as exc:
             raise UnsupportedLinkerFormatError(f"{path}: {exc}") from None
         except ImportError as exc:
@@ -1110,16 +1172,6 @@ class Linker:
                     f"{PARAMETRIC_EXTRA_HINT}"
                 ) from exc
             raise
-        version = int(pe_model.__dict__.get("format_version", 0))
-        _check_linker_format_version(version)
-        pe_model.format_version = version
-        for field, default in _LINKER_LOAD_DEFAULTS.items():
-            if field not in pe_model.__dict__:
-                setattr(pe_model, field, default)
-        try:
-            _check_compact_format_version(pe_model, version)
-        except UnsupportedLinkerFormatError as exc:
-            raise UnsupportedLinkerFormatError(f"{path}: {exc}") from None
         sidecar = parametric_umap_sidecar_dir(path)
         if pe_model.transformer is not None and pe_model.transformer.umap is None:
             if sidecar.is_dir():
@@ -1261,6 +1313,7 @@ class Linker:
             ari=m.ari,
             training_diagnostics=training_diagnostics,
             distillation_fidelity=self.distillation_fidelity,
+            direction_fidelity=self.direction_fidelity,
             min_cluster_size_provenance=self.min_cluster_size_provenance,
             n_rows_realized=(
                 None
@@ -1322,7 +1375,8 @@ class Linker:
         Side effects:
             Sets ``cluster_composition`` (mention-weighted property mass and per-cluster
             mixtures), ``cluster_consensus_names`` (short labels from those mixtures),
-            ``screener_in_sample_metrics``, and ``clustering_fit_metrics``. Mention-level
+            ``screener_in_sample_metrics``, ``clustering_fit_metrics``, and under a
+            class view ``direction_head`` with its held-out ``direction_fidelity``. Mention-level
             training tables and manifold arrays used for :class:`~pelinker.reports.schema.ModelSelectionReport`
             are stripped after each fit; persist JSON with :meth:`take_fit_clustering_report` and
             :func:`~pelinker.reports.io.write_clustering_report_json` at
@@ -1572,6 +1626,16 @@ class Linker:
             manifold_oov_pass=manifold_oov_pass,
         )
 
+        holdout = _fit_holdout_split(manifold_full, fit_cfg)
+        self.direction_head, self.direction_fidelity = (
+            _fit_direction_head_with_fidelity(
+                manifold_full=manifold_full,
+                pca_full=np.asarray(full_artifacts.pca_reduced, dtype=np.float64),
+                cluster_labels=np.asarray(cluster_labels, dtype=np.int64),
+                split=holdout,
+                fit_cfg=fit_cfg,
+            )
+        )
         if fit_cfg.predict_mode == "compact":
             teacher_membership = _teacher_membership_on_full_manifold(
                 manifold_full,
@@ -1587,6 +1651,7 @@ class Linker:
                     teacher_labels=cluster_labels,
                     teacher_scores=teacher_membership,
                     exact_label_mask=clustering_in_sample,
+                    split=holdout,
                     fit_cfg=fit_cfg,
                 )
             )
@@ -2027,6 +2092,11 @@ class Linker:
         legacy mode, the head's noise class in compact mode) is always treated as nil
         and omitted.
 
+        A linker fitted under a class view adds ``direction_predicted`` (``forward``,
+        ``inverse`` or ``symmetric``, relative to the canonical relation of the row's
+        cluster) and ``direction_score`` (its probability), decided per mention by
+        :attr:`direction_head`.
+
         When ``include_mention_anomaly`` or ``include_debug_mentions`` is true,
         :attr:`LinkerPredictResult.debug_mentions` lists one diagnostic row per extracted
         mention (same single encode and PCA→UMAP pass as predictions). Use
@@ -2175,6 +2245,12 @@ class Linker:
         else:
             assert self.clusterer is not None
             cl_k, cp_k = approximate_predict(self.clusterer, umap_k)
+        directions: list[str | None] | None = None
+        direction_scores: np.ndarray | None = None
+        if self.direction_head is not None:
+            directions, direction_scores = self.direction_head.predict(
+                cl_k, self.transformer.pca_coordinates(embeddings_np)
+            )
         n = embeddings_np.shape[0]
         mo = self.projection
         if mo is not None:
@@ -2198,6 +2274,8 @@ class Linker:
             entropy=ent_k,
             projection_score=oov_scores,
             is_oov=np.asarray(oov_gate, dtype=bool),
+            directions=directions,
+            direction_scores=direction_scores,
         )
 
     def decide_rows(self, embeddings: torch.Tensor) -> list[RowDecision]:
@@ -2237,10 +2315,13 @@ class Linker:
                 cluster_id=cluster_id,
                 membership=float(kept.membership[j]),
                 entity_id=entity_id,
-                direction=(
-                    self.cluster_direction.get(entity_id)
-                    if entity_id is not None and self.cluster_direction
-                    else None
+                direction=None if kept.directions is None else kept.directions[j],
+                direction_score=(
+                    None
+                    if kept.direction_scores is None
+                    or kept.directions is None
+                    or kept.directions[j] is None
+                    else float(kept.direction_scores[j])
                 ),
             )
         return decisions
@@ -2360,9 +2441,10 @@ class Linker:
                 projection_score=float(oov_scores_k[j]),
             )
             cast(dict[str, object], row)["mention_source_index"] = int(mention_i)
-            if self.cluster_direction:
-                cast(dict[str, object], row)["direction_predicted"] = (
-                    self.cluster_direction.get(predicted_entity)
+            if kept.directions is not None and kept.direction_scores is not None:
+                cast(dict[str, object], row)["direction_predicted"] = kept.directions[j]
+                cast(dict[str, object], row)["direction_score"] = float(
+                    kept.direction_scores[j]
                 )
             candidates.append(row)
 

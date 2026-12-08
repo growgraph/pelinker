@@ -111,9 +111,14 @@ def _write_fixtures(tmp_path: Path) -> dict[str, Path]:
 
 
 class _StubLinker:
-    """Two clusters: C0001 is mostly 'induces', C0002 both voices of 'regulates'."""
+    """Two clusters: C0001 is mostly 'induces', C0002 both voices of 'regulates'.
+
+    The catalog's dominant directions are the opposite of what the linker decides per
+    span, so R2 direction can only be right when read from the span decisions.
+    """
 
     kb_config = None
+    direction_head = object()
     cluster_id_to_entity_id = {1: "kb::C0001", 2: "kb::C0002"}
     kb_out_catalog = {
         "entity_membership": {
@@ -128,12 +133,12 @@ class _StubLinker:
             {
                 "cluster_id": 1,
                 "entity_id": "kb::C0001",
-                "dominant_direction": "forward",
+                "dominant_direction": "inverse",
             },
             {
                 "cluster_id": 2,
                 "entity_id": "kb::C0002",
-                "dominant_direction": "inverse",
+                "dominant_direction": "forward",
             },
         ],
         "provenance": {"fit": {"min_cluster_size": 5}},
@@ -152,21 +157,26 @@ def _stub_links(linker, docs, *, threshold, use_gpu=False):
     from pelinker.linker.span_linking import SpanLink
     from pelinker.model import RowDecision
 
-    def decided(a: int, b: int, cluster: int, emitted: str | None) -> SpanLink:
+    def decided(
+        a: int, b: int, cluster: int, emitted: str | None, direction: str
+    ) -> SpanLink:
         decision = RowDecision(
             screener_pass=True,
             oov_pass=True,
             cluster_id=cluster,
             membership=0.9 if emitted else 0.01,
             entity_id=f"kb::C{cluster:04d}",
+            direction=direction,
+            direction_score=0.8,
         )
         return SpanLink(a, b, "exact", (a, b), decision, emitted)
 
     return [
         [
-            decided(0, 4, 1, "kb::C0001"),
-            decided(5, 9, 2, "kb::C0002"),
-            decided(10, 14, 1, None),  # below the threshold: an abstention
+            decided(0, 4, 1, "kb::C0001", "forward"),
+            decided(5, 9, 2, "kb::C0002", "inverse"),
+            # Below the threshold: an abstention.
+            decided(10, 14, 1, None, "forward"),
         ]
         for _ in docs
     ]
@@ -229,7 +239,8 @@ def test_cli_writes_one_report_per_regime_with_strict_and_t_hat_columns(
     assert rows.loc["kb", "strict_correct"] == rows.loc["kb", "t_hat_correct"] == 1
     assert rows.loc["adj_syn", "strict_correct"] == 1
     assert rows.loc["adj_syn", "t_hat_correct"] == 2
-    # C0002 is both voices of R.1 and inverse: right relation, right direction.
+    # The span in C0002 is decided inverse, as gold has it, though the cluster's
+    # dominant direction is forward: right relation, right direction.
     assert rows.loc["kb", "reldir_correct"] == 1
     assert rows.loc["kb", "n_linked"] == 2  # the third span abstained
     assert (r2["projection"] == "dominant").all()
