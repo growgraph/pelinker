@@ -61,7 +61,12 @@ from pelinker.clustering.revision import (
 from pelinker.core.onto import NEGATIVE_LABEL
 from pelinker.core.paths import ExpandedPath
 from pelinker.eval.reference import TIER_KB_IMPLIED, load_equivalences
-from pelinker.kb.classes import RELATION_COLUMN, KbClasses, add_view_columns
+from pelinker.kb.classes import (
+    RELATION_COLUMN,
+    KbClasses,
+    add_view_columns,
+    file_sha256,
+)
 from pelinker.kb.kb_out import KB_OUT_SCHEMA
 
 logger = logging.getLogger(__name__)
@@ -301,6 +306,9 @@ def main(
         "kb_out": kb_out,
         "grid_labels": grid_labels,
         "class_kb_path": class_kb_path,
+        "class_kb_sha256": None
+        if class_kb_path is None
+        else file_sha256(class_kb_path),
         "polarity_pairs": polarity_pairs,
         "n_polarity_pairs": len(polarity),
         "equivalences": equivalences,

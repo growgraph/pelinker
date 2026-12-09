@@ -43,6 +43,7 @@ from pelinker.eval.llm_linker import (
     link_documents,
     plan_run,
 )
+from pelinker.kb.registry import kb_provenance
 
 logger = logging.getLogger(__name__)
 
@@ -118,7 +119,7 @@ def main(
         "base_url": resolved_url,
         "max_tokens": max_tokens,
         "gold": str(gold),
-        "kb_csv_path": str(kb_csv_path),
+        **kb_provenance(kb_csv_path),
         "plan": plan.to_jsonable(),
         "status_counts": run.status_counts(),
         "n_direction_missing": run.n_direction_missing(),

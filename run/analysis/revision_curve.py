@@ -74,6 +74,7 @@ from pelinker.kb.classes import (
     RELATION_DIRECTION_COLUMN,
     KbClasses,
     check_class_view,
+    file_sha256,
 )
 from pelinker.screener.evaluation import split_by_negative_label
 from pelinker.search.dim_selection.grids import (
@@ -368,6 +369,9 @@ def main(
         "input_parquet": str(input_parquet),
         "class_view": view,
         "class_kb_path": None if class_kb_path is None else str(class_kb_path),
+        "class_kb_sha256": None
+        if class_kb_path is None
+        else file_sha256(class_kb_path),
         "polarity_pairs": None if polarity_pairs is None else str(polarity_pairs),
         "polarity_available": polarity is not None,
         "direction_available": directions is not None,

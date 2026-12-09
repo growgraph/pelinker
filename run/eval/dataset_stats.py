@@ -35,7 +35,9 @@ from typing import Any
 
 import click
 import pandas as pd
+
 from pelinker.core.paths import ExpandedPath
+from pelinker.kb.registry import kb_provenance
 
 logger = logging.getLogger(__name__)
 
@@ -154,7 +156,7 @@ def main(
         stats["corpus"]["path"] = input_text_table_path
     if kb_csv_path:
         stats["kb"] = kb_stats(kb_csv_path)
-        stats["kb"]["path"] = kb_csv_path
+        stats["kb"].update(kb_provenance(kb_csv_path))
     if fit_report:
         stats["fit"] = fit_stats(fit_report)
         stats["fit"]["path"] = fit_report

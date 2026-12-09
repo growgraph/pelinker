@@ -50,6 +50,7 @@ from pelinker.kb.classes import (
     KbClasses,
     add_view_columns,
 )
+from pelinker.kb.registry import kb_provenance
 
 logger = logging.getLogger(__name__)
 
@@ -162,6 +163,7 @@ def check(rows: pd.DataFrame, kb: pd.DataFrame, top: int = 15) -> dict[str, Any]
 def main(parquet: str, kb_csv_path: str, output_path: str | None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     report = check(load_mentions(parquet), pd.read_csv(kb_csv_path))
+    report.update(kb_provenance(kb_csv_path))
     text = json.dumps(report, indent=1)
     if output_path:
         with open(output_path, "w", encoding="utf-8") as fh:

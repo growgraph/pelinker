@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `run/eval/run_baselines.py`: the linker system adds two R2 rows on the same span
+  decisions, `pelinker.dir_cluster` (the cluster's majority direction) and
+  `pelinker.dir_forward` (always `forward`), to ablate the per-mention direction.
+- Every report that reads a KB records its sha256 beside its path (`kb_sha256`, from
+  `pelinker.kb.registry.kb_provenance`); a fit's catalog records it as
+  `provenance.kb_in.sha256`, and the revision curve and controls as `class_kb_sha256`.
 - `run/eval/draw_pool.py`: the candidate pair pool (persistent PELinker merges, clustering
   baselines, KB label merge, shared lemma, annotator confusion, random), limited to the
   relations the fit trains on (`--min-mentions-per-entity`, default 20), and the split
@@ -212,6 +218,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The direction head's per-cluster logistic regression is unweighted: class-balanced
+  weights made a cluster almost entirely in one voice misread its majority. Refit to apply.
 - Stage-A embedding on GPU routes spaCy's CuPy allocations through torch's memory pool,
   so the parse no longer runs out of memory beside the encoder's cache on a shared GPU.
 - Stage-A embedding copies only the hidden states named by `layers_spec` off the encoder,
@@ -478,6 +486,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- `run/preprocessing/merge_properties.py` and `pelinker.kb.registry.fetch_latest_kb`: the
+  curated KB is the defined input, and no run resolves a KB by version.
 - `install-cuda121.sh`: GPU setup is `uv sync --extra gpu-cu13` or `--extra gpu-cu12`.
 - `mypy` from the `dev` extra and the unused `.pylintrc` — neither was wired into
   pre-commit or CI.

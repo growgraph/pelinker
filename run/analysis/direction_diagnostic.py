@@ -44,6 +44,7 @@ import pandas as pd
 
 from pelinker.clustering.composition import filter_emergent_assignments
 from pelinker.core.paths import ExpandedPath
+from pelinker.kb.registry import kb_provenance
 
 logger = logging.getLogger(__name__)
 
@@ -52,8 +53,8 @@ def load_inverse_pairs(kb: pd.DataFrame) -> list[tuple[str, str]]:
     """Unordered ``owl:inverseOf`` pairs where both members carry a KB label."""
     if "inverse_entity_id" not in kb.columns:
         raise click.ClickException(
-            "KB CSV has no 'inverse_entity_id' column — regenerate it with "
-            "run/preprocessing/extract_properties_ro.py and merge_properties.py"
+            "KB CSV has no 'inverse_entity_id' column — pass the pairs KB "
+            "(run/preprocessing/derive_inverse_pairs.py)"
         )
     labelled = kb[kb["label"].notna()]
     known = set(labelled["entity_id"].astype(str))
@@ -226,6 +227,7 @@ def main(
     rows, summary = diagnose(
         assignments, pairs, labels, collision_threshold=collision_threshold
     )
+    summary.update(kb_provenance(kb_csv_path))
     logger.info("Summary: %s", json.dumps(summary, indent=1))
 
     out = Path(report_dir)

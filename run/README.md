@@ -18,7 +18,6 @@ run/
 ├── preprocessing/               # Property knowledge base generation
 │   ├── extract_properties_go.py    # Extract from the GO-CAMs ontology
 │   ├── extract_properties_ro.py    # Extract from the Relations Ontology
-│   ├── merge_properties.py         # Merge properties from all sources
 │   ├── derive_inverse_pairs.py     # Link converse pairs, elect a canonical member
 │   └── derive_parents.py           # rdfs:subPropertyOf side table beside the pairs KB
 ├── analysis/                    # Embedding quality, stability & OOV diagnostics
@@ -72,22 +71,6 @@ Extracts property definitions from the Relations Ontology (RO).
 - **Options**: `--owl-path`, `--output-path` (defaults: the paths above)
 - The committed `properties.ro.csv` predates `parent_entity_id`; to feed
   `derive_parents.py`, write the extraction to a scratch path with `--output-path`
-
-### `merge_properties.py`
-
-Merges properties from multiple sources (RO, GO, and custom properties) into a unified knowledge base.
-
-- **Inputs**:
-  - `data/derived/properties.ro.csv`
-  - `data/raw/properties.csv` (custom properties)
-  - Latest versioned synthesis file (if exists)
-- **Output**: `data/derived/properties.synthesis.{version}.csv` - Merged property knowledge base
-- **Process**:
-  - Merges RO properties, existing PEL properties, and new custom properties
-  - Filters out obsolete or deprecated properties
-  - Assigns entity IDs to new properties (PEL.{number} format)
-  - Removes duplicates, prioritizing entries with descriptions
-  - Only creates a new version if entity IDs have changed
 
 ### `derive_inverse_pairs.py`
 

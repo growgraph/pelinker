@@ -106,6 +106,7 @@ from pelinker.kb.pair_pool import (
     pairs_from_grouping,
     random_pairs,
 )
+from pelinker.kb.registry import kb_provenance
 
 logger = logging.getLogger(__name__)
 
@@ -608,7 +609,7 @@ def main(
         out / SPLITS_NAME, index=False
     )
     report = {
-        "kb_csv_path": str(kb_csv_path),
+        **kb_provenance(kb_csv_path),
         "persistence": str(persistence),
         "model_path": str(model_path),
         "embeddings": [str(e) for e in embeddings],

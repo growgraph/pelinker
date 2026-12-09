@@ -48,6 +48,7 @@ import pandas as pd
 
 from pelinker.core.paths import ExpandedPath
 from pelinker.eval import sample_quality as sq
+from pelinker.kb.registry import kb_provenance
 
 logger = logging.getLogger(__name__)
 
@@ -237,6 +238,7 @@ def main(
 
     audit: dict[str, Any] = {
         "gold_dir": str(root),
+        **kb_provenance(kb_csv_path),
         "quality": quality_section(manifest, texts),
     }
     gold_path = root / gold_file

@@ -92,9 +92,9 @@ import pandas as pd
 import pyarrow.parquet as pq
 
 from pelinker.clustering.revision import (
+    DEFAULT_SCORE_COLUMN,
     EXEMPLAR_RANK_COLUMN,
     EXEMPLAR_SAMPLING_COLUMN,
-    DEFAULT_SCORE_COLUMN,
     sample_exemplars,
 )
 from pelinker.core.onto import NEGATIVE_LABEL
@@ -105,12 +105,12 @@ from pelinker.eval.adjudication import (
     verdict_kappa,
 )
 from pelinker.eval.reference import (
+    EQUIVALENCE_COLUMNS,
     REFERENCE_NAMES,
     SENSE_COLUMNS,
     TIER_KB_IMPLIED,
     TIER_SUBSUMPTION,
     TIER_SYNONYM,
-    EQUIVALENCE_COLUMNS,
     combine_equivalences,
     fold_map,
     load_adjudicated_merges,
@@ -124,6 +124,7 @@ from pelinker.kb.classes import (
     add_view_columns,
     canonical_id_map,
 )
+from pelinker.kb.registry import kb_provenance
 
 logger = logging.getLogger(__name__)
 
@@ -625,6 +626,7 @@ def export_cmd(
         "sides_by_sampling": sampling,
         "relations_without_mentions": sorted(no_mentions),
         "n_kappa_pairs": len(kappa_ids),
+        **kb_provenance(kb_csv_path),
     }
     (out / "export.json").write_text(json.dumps(summary, indent=1))
     if no_mentions:
@@ -1086,6 +1088,7 @@ def import_cmd(
         "n_synonym_rows": int((table["tier"] == TIER_SYNONYM).sum()),
         "n_subsumption_rows": int((table["tier"] == TIER_SUBSUMPTION).sum()),
         "n_sense_rows": len(sense_rows),
+        **kb_provenance(kb_csv_path),
     }
     if kappa_merges is not None:
         summary["agreement"] = merge_agreement(

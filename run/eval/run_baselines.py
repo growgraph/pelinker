@@ -31,7 +31,9 @@ Systems (:data:`SYSTEM_BUILDERS`; a new system is one builder and one entry ther
   apply; an abstention by the OOV gate, the head or the threshold is a singleton in R1
   and not linked in R2. End-to-end keeps every gate. R2 and end-to-end project clusters through the catalog's
   dominant map in canonical space; R2 reads each span's direction from the linker's
-  own decision on it.
+  own decision on it. Two R2-only rows ablate the direction on the same decisions:
+  ``pelinker.dir_cluster`` (the cluster's majority direction from the catalog) and
+  ``pelinker.dir_forward`` (always ``forward``).
 - ``weak_clf`` — logistic regression from the linker's mention vectors to the weak-label
   relation id (R1, R2)
 - ``kmeans`` — k-means in the linker's clustering (UMAP) space at k = the linker's
@@ -78,7 +80,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import click
 import numpy as np
@@ -133,6 +135,10 @@ from pelinker.eval.reference import (
     load_reference,
     load_senses,
 )
+from pelinker.kb.registry import kb_provenance
+
+if TYPE_CHECKING:
+    from pelinker.linker.span_linking import SpanLink
 
 logger = logging.getLogger(__name__)
 
@@ -524,7 +530,8 @@ def build_linker(ctx: RunContext) -> list[System]:
         modelled_relations,
         rho_gold,
     )
-    from pelinker.kb.kb_out import fit_provenance_from_catalog
+    from pelinker.kb.classes import DIRECTION_FORWARD
+    from pelinker.kb.kb_out import fit_provenance_from_catalog, kb_out_to_reldir_map
 
     linker = ctx.linker()
     catalog = linker.kb_out_catalog
@@ -554,20 +561,41 @@ def build_linker(ctx: RunContext) -> list[System]:
     def link_fn(text: str, a: int, b: int) -> str | None:
         return table[(text, a, b)].entity_id
 
-    def answer(text: str, a: int, b: int) -> LinkAnswer:
-        link = table[(text, a, b)]
-        if link.entity_id is None:
-            return ABSTAIN
-        component = dominant.get(link.entity_id)
-        if component is None:
-            raise ValueError(
-                f"cluster {link.entity_id!r} is not in the catalog's composition"
+    def answers(direction_of: Callable[[SpanLink], str | None]) -> AnswerFn:
+        def answer(text: str, a: int, b: int) -> LinkAnswer:
+            link = table[(text, a, b)]
+            if link.entity_id is None:
+                return ABSTAIN
+            component = dominant.get(link.entity_id)
+            if component is None:
+                raise ValueError(
+                    f"cluster {link.entity_id!r} is not in the catalog's composition"
+                )
+            return LinkAnswer(
+                relation=component.relation,
+                direction=direction_of(link),
+                margin=component.margin,
             )
-        return LinkAnswer(
-            relation=component.relation,
-            direction=link.direction,
-            margin=component.margin,
+
+        return answer
+
+    cluster_direction = {
+        eid: direction for eid, (_, direction) in kb_out_to_reldir_map(catalog).items()
+    }
+    # Direction ablation: the same span decisions and projection, two simpler rules.
+    ablations = [
+        System(
+            name=f"pelinker{suffix}",
+            answer=answers(rule),
+            projection="dominant",
+            has_direction=True,
+            modelled=modelled,
         )
+        for suffix, rule in (
+            (".dir_cluster", lambda link: cluster_direction.get(str(link.entity_id))),
+            (".dir_forward", lambda link: DIRECTION_FORWARD),
+        )
+    ]
 
     assignments = gold_assignments(ctx.docs, links, ctx.kb)
     ctx.artifacts["rho_gold.assignments.csv"] = assignments
@@ -581,7 +609,7 @@ def build_linker(ctx: RunContext) -> list[System]:
         System(
             name="pelinker",
             link=link_fn,
-            answer=answer,
+            answer=answers(lambda link: link.direction),
             predict=_linker_predict_fn(linker, ctx.threshold()),
             e2e_bridge={
                 eid: c.relation for eid, c in dominant.items() if c.relation is not None
@@ -590,7 +618,8 @@ def build_linker(ctx: RunContext) -> list[System]:
             has_direction=linker.direction_head is not None,
             modelled=modelled,
             prep_seconds=prep,
-        )
+        ),
+        *ablations,
     ]
 
 
@@ -1033,7 +1062,7 @@ def main(
 
     meta = {
         "gold_path": str(gold),
-        "kb_csv_path": str(kb_csv_path),
+        **kb_provenance(kb_csv_path),
         "n_docs": len(docs),
         "n_gold_spans": n_spans,
         "references": reference_names,

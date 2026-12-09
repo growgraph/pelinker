@@ -70,8 +70,10 @@ import click
 import numpy as np
 import pandas as pd
 import spacy
+
 from pelinker.core.paths import ExpandedPath
 from pelinker.eval import sample_quality as sq
+from pelinker.kb.registry import kb_provenance
 from pelinker.text.mentions import (
     DETECTOR_VERSION,
     MentionDetector,
@@ -409,6 +411,7 @@ def main(
         "batch": batch,
         "seed": batch_seed,
         "eligibility": dataclasses.asdict(rules),
+        **kb_provenance(kb_csv_path),
     }
 
     corpus = pd.read_csv(input_text_table_path, sep="\t")

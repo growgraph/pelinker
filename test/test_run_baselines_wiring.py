@@ -234,7 +234,9 @@ def test_cli_writes_one_report_per_regime_with_strict_and_t_hat_columns(
     assert (out / "rho_gold.assignments.csv").exists()
 
     r2 = pd.read_csv(out / "r2.csv")
-    rows = r2.loc[r2["slice"] == "all"].set_index("reference")
+    rows = r2.loc[(r2["slice"] == "all") & (r2["system"] == "pelinker")].set_index(
+        "reference"
+    )
     # C0001 projects onto R.4: wrong strictly, right once R.4 ≡ R.3 is accepted.
     assert rows.loc["kb", "strict_correct"] == rows.loc["kb", "t_hat_correct"] == 1
     assert rows.loc["adj_syn", "strict_correct"] == 1
@@ -253,6 +255,37 @@ def test_cli_writes_one_report_per_regime_with_strict_and_t_hat_columns(
 
     e2e = pd.read_csv(out / "e2e.csv")
     assert e2e.loc[0, "n_id_comparable"] == 1
+
+
+def test_direction_ablation_rows_share_the_decisions_and_differ_only_in_direction(
+    tmp_path: Path, stubbed
+) -> None:
+    paths = _write_fixtures(tmp_path)
+    out = tmp_path / "report"
+
+    result = _invoke(paths, out, "--regimes", "r1,r2")
+
+    assert result.exit_code == 0, result.output
+    r2 = pd.read_csv(out / "r2.csv")
+    rows = r2.loc[(r2["slice"] == "all") & (r2["reference"] == "kb")].set_index(
+        "system"
+    )
+    assert set(rows.index) == {
+        "pelinker",
+        "pelinker.dir_cluster",
+        "pelinker.dir_forward",
+    }
+    # Same links, same projection: the relation columns agree across the three rules.
+    assert rows["strict_correct"].nunique() == 1
+    assert rows["n_linked"].nunique() == 1
+    # The C0002 span is gold-inverse and decided inverse; its cluster's majority is
+    # forward, and so is the naive rule.
+    assert rows.loc["pelinker", "reldir_correct"] == 1
+    assert rows.loc["pelinker.dir_cluster", "reldir_correct"] == 0
+    assert rows.loc["pelinker.dir_forward", "reldir_correct"] == 0
+    # The ablations answer R2 only; the partition is the linker's own.
+    r1 = pd.read_csv(out / "r1.csv")
+    assert set(r1["system"]) == {"pelinker"}
 
 
 def test_cli_runs_only_the_requested_regime(tmp_path: Path, stubbed) -> None:

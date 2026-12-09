@@ -1,28 +1,14 @@
-"""Locating versioned knowledge-base files on disk."""
+"""Which KB file a run read.
 
-import re
-
-_SYNTHESIS_RE = re.compile(r"^properties\.synthesis\.(\d+)\.csv$")
-"""Only canonical ``properties.synthesis.<version>.csv`` files are versions.
-
-Derived variants live beside them (``properties.synthesis.2.diverse.csv``), and matching
-on ``".synthesis." in name`` used to pull those in and then crash converting ``diverse``
-to an int — which made every KB regeneration run fail at the first step.
+A run names its KB by an explicit path; nothing resolves a KB by version. A curated edit
+keeps the path and changes the content, so every report that reads a KB records both.
 """
 
+import pathlib
 
-def fetch_latest_kb(
-    path_derived,
-) -> tuple[str | None, int]:
-    filename_versions = []
-    for file in path_derived.iterdir():
-        if not file.is_file():
-            continue
-        match = _SYNTHESIS_RE.match(file.name)
-        if match is not None:
-            filename_versions.append((file.name, int(match.group(1))))
-    filename_versions.sort(key=lambda x: x[1])
-    if filename_versions:
-        return filename_versions[-1]
-    else:
-        return None, -1
+from pelinker.kb.classes import file_sha256
+
+
+def kb_provenance(path: str | pathlib.Path) -> dict[str, str]:
+    """The KB a report was made against: its path and the sha256 of its bytes."""
+    return {"kb_csv_path": str(path), "kb_sha256": file_sha256(path)}

@@ -55,6 +55,8 @@ import click
 import pandas as pd
 import spacy
 
+from pelinker.core.onto import SimplifiedToken
+from pelinker.core.paths import ExpandedPath
 from pelinker.eval import kb as eval_kb
 from pelinker.eval.kb_prompt import render_kb_catalog
 from pelinker.eval.llm import (
@@ -65,8 +67,7 @@ from pelinker.eval.llm import (
     complete,
 )
 from pelinker.kb.ground_truth import GT_DIRECTIONS
-from pelinker.core.paths import ExpandedPath
-from pelinker.core.onto import SimplifiedToken
+from pelinker.kb.registry import kb_provenance
 from pelinker.text.mentions import split_predicate_labels
 from pelinker.text.tokenize import text_to_tokens
 
@@ -641,6 +642,7 @@ def main(
         "model": model,
         "reasoning_effort": reasoning_effort,
         "annotator": annotator,
+        **kb_provenance(kb_csv_path),
         "n_docs": len(out_docs),
         "n_truncated": n_truncated,
         "n_hits": n_hits,

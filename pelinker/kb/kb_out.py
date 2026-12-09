@@ -18,7 +18,7 @@ from pelinker.clustering.composition import (
 )
 from pelinker.core.config import ClusterCompositionSnapshot, KBConfig
 from pelinker.core.onto import NEGATIVE_LABEL
-from pelinker.kb.classes import RELATION_DIRECTION_COLUMN
+from pelinker.kb.classes import RELATION_DIRECTION_COLUMN, file_sha256
 from pelinker.linker.cluster_training import (
     _disambiguate_consensus_names,
     consensus_cluster_names,
@@ -367,6 +367,8 @@ def build_kb_out_catalog(
     }
     if kb_in_labels_map_path is not None:
         kb_in_provenance["labels_map_path"] = kb_in_labels_map_path
+        # A curated edit keeps the path, so the content hash is what names the KB.
+        kb_in_provenance["sha256"] = file_sha256(kb_in_labels_map_path)
     if kb_config is not None:
         kb_in_provenance["name"] = kb_config.name
         kb_in_provenance["version"] = kb_config.version

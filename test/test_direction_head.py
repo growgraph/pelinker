@@ -84,6 +84,37 @@ def test_the_head_recovers_each_mentions_direction_where_one_per_cluster_cannot(
     assert metrics.cluster_balanced_accuracy == pytest.approx(0.5)
 
 
+def _nearly_pure_cluster(
+    n_forward: int, n_inverse: int, *, seed: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """One cluster, almost all forward, whose two voices overlap."""
+    rng = np.random.default_rng(seed)
+    directions = np.array(
+        ["forward"] * n_forward + ["inverse"] * n_inverse, dtype=object
+    )
+    X = rng.normal(scale=1.0, size=(len(directions), 5))
+    X[:, 3] += np.where(directions == "inverse", 1.0, 0.0)
+    return (
+        np.zeros(len(directions), dtype=np.int64),
+        X,
+        np.full(len(directions), "R.a"),
+        directions,
+    )
+
+
+def test_a_nearly_pure_cluster_is_not_less_accurate_than_its_majority() -> None:
+    clusters, X, relations, directions = _nearly_pure_cluster(1000, 25, seed=3)
+    head = fit_direction_head(
+        clusters, X, relations, directions, min_class_size=20, random_state=0
+    )
+    assert head.n_clusters_with_model == 1
+
+    hc, hX, _, hd = _nearly_pure_cluster(1000, 25, seed=4)
+    predicted, _ = head.predict(hc, hX)
+    accuracy = float(np.mean(np.asarray(predicted, dtype=object) == hd))
+    assert accuracy >= float(np.mean(hd == "forward"))
+
+
 def test_scores_are_the_probability_of_the_emitted_direction() -> None:
     clusters, X, relations, directions = _two_voice_clusters(
         200, inverse_share=0.5, seed=2

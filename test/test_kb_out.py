@@ -7,6 +7,7 @@ import pytest
 
 from pelinker.core.config import ClusterCompositionSnapshot, KBConfig
 from pelinker.core.onto import NEGATIVE_LABEL
+from pelinker.kb.classes import file_sha256
 from pelinker.kb.kb_out import (
     KbOutFitProvenance,
     KbOutNamingConfig,
@@ -125,6 +126,36 @@ def test_build_kb_out_catalog_noise_diagnostic() -> None:
     assert "-1" not in catalog["cluster_id_to_entity_id"]
     labels = cluster_labels_from_catalog(catalog)
     assert labels[-1] == "noise"
+
+
+def test_catalog_records_the_content_hash_of_the_input_kb(tmp_path) -> None:
+    kb = tmp_path / "kb.csv"
+    kb.write_text("entity_id,label\ne1,alpha\n", encoding="utf-8")
+    assignments = pd.DataFrame(
+        {
+            "entity": ["alpha", "alpha"],
+            "cluster": [0, 0],
+            "pmid": ["1", "1"],
+            "mention": ["m", "m"],
+            "cluster_score": [0.9, 0.8],
+        }
+    )
+    composition = ClusterCompositionSnapshot(
+        global_property_mass={"alpha": 2},
+        cluster_within_fraction={0: {"alpha": 1.0}},
+        cluster_fraction_of_property_mass={0: {"alpha": 1.0}},
+    )
+    catalog = build_kb_out_catalog(
+        composition,
+        assignments,
+        {"e1": "alpha"},
+        kb_config=None,
+        fit_provenance=KbOutFitProvenance(min_cluster_size=2),
+        kb_in_labels_map_path=str(kb),
+    )
+    kb_in = catalog["provenance"]["kb_in"]
+    assert kb_in["labels_map_path"] == str(kb)
+    assert kb_in["sha256"] == file_sha256(kb)
 
 
 def test_find_ambiguous_entities_polysemy() -> None:

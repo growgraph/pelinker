@@ -24,15 +24,13 @@ flowchart TD
     subgraph EXTRACT["extraction — run/preprocessing/"]
         X_RO(["extract_properties_ro.py"])
         X_GO(["extract_properties_go.py"])
-        MERGE(["merge_properties.py"])
     end
 
     RO_OWL --> X_RO --> RO_CSV["derived/properties.ro.csv<br/>+ inverse_entity_id, is_symmetric"]
     X_RO -.->|"--output-path (scratch path)"| RO_SCRATCH["scratch RO table<br/>+ parent_entity_id"]
     GOCAM --> X_GO --> GO_CSV["derived/properties.go.csv"]
-    RO_CSV --> MERGE
-    GW --> MERGE
-    MERGE -.->|"draft only; hand-curated after"| SYN["derived/properties.synthesis.2.csv"]
+    RO_CSV -.->|"hand-selected"| SYN["derived/properties.synthesis.2.csv"]
+    GW -.->|"hand-selected"| SYN
 
     subgraph CURATED["hand-curated — edit these"]
         SYN
@@ -92,7 +90,7 @@ flowchart TD
 |---|---|---|
 | `raw/ro.owl`, `raw/GO-CAMs.ttl.gz`, `raw/properties.csv` | source | Upstream ontologies and the GeneWays verb list. Never edited. |
 | `derived/properties.ro.csv` | generated (`extract_properties_ro.py`) | Every RO object property, its declared `owl:inverseOf` and `is_symmetric`. A property is symmetric when RO declares `owl:SymmetricProperty` or defines it by the chain `inverse(P) ∘ P`. The script also writes `parent_entity_id`: every direct named `rdfs:subPropertyOf` parent, sorted by id and joined with `\|` (`owl:topObjectProperty` and anonymous parents are skipped). The committed table predates that column and is kept as it is; write a fresh extraction to a scratch path for `derive_parents.py`. |
-| `derived/properties.synthesis.2.csv` | **curated** | The vocabulary: `entity_id,label,description,example`. Every canonical relation needs a `description` that states its sense: the annotation prompt and the reviewer judge each mention against it, so an empty one or "inverse of X" leaves nothing to test. `merge_properties.py` produced the first draft; the current file is hand-curated and the script does not reproduce it. Uses CRLF line endings, so keep them when editing. |
+| `derived/properties.synthesis.2.csv` | **curated** | The vocabulary: `entity_id,label,description,example`. Every canonical relation needs a `description` that states its sense: the annotation prompt and the reviewer judge each mention against it, so an empty one or "inverse of X" leaves nothing to test. It is the defined input: verbal RO object properties and GeneWays verbs selected by hand, plus the converses minted for those verbs; no script regenerates it. Every run names it by path and records its sha256 (`kb_sha256` in a report, `provenance.kb_in.sha256` in a fit's catalog). Uses CRLF line endings, so keep them when editing. |
 | `derived/properties.synthesis.2.inverse.csv` | **curated** | The same rows in the same order, plus `inverse_entity_id` for declared RO inverses. It is the input to the pair derivation. Any row added, removed or relabelled in `synthesis.2.csv` must be changed here too. |
 | `curated/inverse_pairs.review.csv` | **curated** | Verdicts on converse pairs found by surface rules: `accept` keeps the pair; `reject` unlinks it, so each member becomes its own canonical form. Keyed on the unordered id pair. Rows with no verdict count as unreviewed. |
 | `curated/symmetric.csv` | **curated** | Extra symmetric ids for entries RO does not flag (GeneWays and PEL verbs). Added to RO's flags. The derivation refuses an id that is not in the KB. |

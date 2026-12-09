@@ -13,8 +13,10 @@ Directions are relative to the mention's canonical relation, as
   that relation is symmetric, or the cluster holds no ``forward`` or ``inverse`` row, the
   cluster emits ``symmetric`` with score ``1.0``;
 - when ``forward`` and ``inverse`` each have at least ``min_class_size`` rows, a
-  class-balanced logistic regression on the standardized PCA output decides, and the
-  score is the probability of the emitted direction;
+  logistic regression on the standardized PCA output decides, and the score is the
+  probability of the emitted direction. It is unweighted, so the score follows the
+  cluster's own direction mix: class weights would inflate the few minority rows of a
+  nearly one-voice cluster and misread its majority;
 - otherwise the cluster emits the majority of its ``forward`` / ``inverse`` rows (ties by
   name), scored by that direction's share of them.
 
@@ -161,7 +163,6 @@ def fit_direction_head(
             model = make_pipeline(
                 StandardScaler(),
                 LogisticRegression(
-                    class_weight="balanced",
                     max_iter=_MAX_ITER,
                     random_state=random_state,
                 ),
